@@ -66,6 +66,8 @@
 #define IDC_S_ANIM         1602
 #define IDC_S_LIFT         1603
 #define IDC_S_SPEED        1604
+#define IDC_S_RELEASE      1605
+#define IDC_S_MORPH        1606
 #define IDC_J_EN           1700
 #define IDC_J_STATUS       1701
 #define IDC_J_ALL          1702
@@ -117,3 +119,6 @@
 #define IDC_M_NOTE         2704
 #define IDC_M_ON0          2710   // + KEXM_* kind: a motion's switch
 #define IDC_M_MS0          2730   // + KEXM_* kind: its time
+
+#define IDC_WC_EN          2800
+#define IDC_WC_STATUS      2801

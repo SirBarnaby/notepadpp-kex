@@ -2,6 +2,23 @@
 
 Each KEX build is the official Notepad++ of the same version with these features built in. With automatic updates on, a new KEX build installs itself the next time Notepad++ closes.
 
+## December 2026
+
+### New
+
+- **Tabs in Other Windows** (*KEX* menu): the unsaved tabs of every other Notepad++ window, open or closed, grouped by the virtual desktop it was last on, with the first words of each untitled tab. Pick one, or *Bring All Here*, to open them in this window as unsaved tabs. From a closed window they move here; from an open one they are copied.
+- **Tabs follow their window**: a window moved to another virtual desktop reopens on that desktop next time, with its tabs. Starting Notepad++ on a desktop opens the window last closed there.
+- **Word counts** in the status bar, for the document and for the selection. Big files are counted in the background.
+- **Views glide**: after a tab is dropped on another view, the views glide into their new layout and the tab flies into its place.
+- **Quick note settings**: a gear to the right of the pin opens the quick note's settings.
+- <kbd>Ctrl</kbd>+<kbd>B</kbd> and <kbd>Ctrl</kbd>+<kbd>I</kbd> inside the right-click menu make the token bold or italic.
+
+### Changed
+
+- Built on **Notepad++ 8.9.9.1** (was 8.9.9). The automatic build for 8.9.9.1 failed until now.
+- Pressing a tab only picks it up; it opens when you let go without dragging. Dragging a tab to another view no longer switches its own view to it first (*KEX Settings* > *Tabs* to turn this off).
+- Touchpad tab swipe: the tab bar and the window title fade across instead of switching at once, a short quick flick switches tabs, and the rest of a switch glides at the speed of your fingers instead of snapping.
+
 ## November 2026
 
 ### New

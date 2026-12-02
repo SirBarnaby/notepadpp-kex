@@ -27,7 +27,7 @@ Notepad++ KEX is Notepad++ with extra features compiled in: four editor views, t
 ## Features
 
 - **Four views**: a 2×2 grid instead of two views. Move or clone tabs between any of them.
-- **Tab snapping**: drag a tab to the edge of a view to split it. <kbd>Ctrl</kbd> clones, <kbd>Esc</kbd> cancels.
+- **Tab snapping**: drag a tab to the edge of a view to split it. <kbd>Ctrl</kbd> clones, <kbd>Esc</kbd> cancels. Picking up a tab doesn't open it, the dropped tab flies into its place and the views glide into their new layout.
 - **Snap-out windows**: drag a tab out of Notepad++ and its view gets its own window.
 - **Smooth caret**: the caret glides instead of jumping. It can fade, blink, or stay on.
 - **Falling letters**: deleted text falls off the screen. Their opacity can be set.
@@ -36,12 +36,13 @@ Notepad++ KEX is Notepad++ with extra features compiled in: four editor views, t
 - **Tab slide**: switching tabs slides the next document in, like switching desktops in Windows 10.
 - **Tab close**: a closed tab sinks below the tab bar and the tabs beside it glide into its place. New tabs rise into a gap that opens for them.
 - **Save glint**: one glint of light runs across the tab and along the top edge of the editor when a file is saved.
-- **Touchpad tab swipe**: swipe two fingers left or right to move to the next tab. The tab follows your fingers, and you can stop half way.
+- **Touchpad tab swipe**: swipe two fingers left or right to move to the next tab. The tab follows your fingers, the tab bar and title fade across, and a quick flick is enough.
 - **Paint splash**: giving a word a colour splashes paint off it.
 - **JetBrains keys**: <kbd>Alt</kbd>+<kbd>J</kbd>, <kbd>Ctrl</kbd>+<kbd>W</kbd>, <kbd>Ctrl</kbd>+<kbd>/</kbd>, <kbd>Ctrl</kbd>+<kbd>D</kbd>, <kbd>Shift</kbd>+<kbd>Alt</kbd>+<kbd>↑</kbd>/<kbd>↓</kbd> and more. Rebind any of them in *Shortcut Mapper*.
-- **Live token styles**: styled words stay styled as you type. Bold and italic too, for every occurrence or just one.
-- **Quick note**: <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>M</kbd> opens a note over any app, on whichever virtual desktop you are on. Pin it to keep it where you put it. It can keep its text in a file you choose.
-- **Per-desktop windows**: each virtual desktop gets its own Notepad++ with the same tabs and token styles, its own session and crash backup.
+- **Live token styles**: styled words stay styled as you type. Bold and italic too, for every occurrence or just one; <kbd>Ctrl</kbd>+<kbd>B</kbd> and <kbd>Ctrl</kbd>+<kbd>I</kbd> work inside the right-click menu.
+- **Word counts**: the status bar counts the words of the document and of the selection.
+- **Quick note**: <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>M</kbd> opens a note over any app, on whichever virtual desktop you are on. Pin it to keep it where you put it; the gear beside the pin opens its settings. It can keep its text in a file you choose.
+- **Per-desktop windows**: each virtual desktop gets its own Notepad++ with the same tabs and token styles, its own session and crash backup. Tabs follow their window: a window moved to another desktop reopens there, and *KEX* > *Tabs in Other Windows* lists the unsaved tabs of every other window by desktop and brings them over.
 - **F12 hover tabs**: in F12 mode, the tab bar appears when you touch the top of a view.
 - **Glass**: Windows' live blur behind the text, with clean letter edges. Off by default.
 - **Animation speeds**: one speed in percent for all animations, and one for each.

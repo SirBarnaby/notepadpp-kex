@@ -16,6 +16,9 @@
 // own styles (initial style and look-backs are mapped back), so its states and the folding are
 // unaffected.
 //
+// While the editor's right-click menu (or the token style menu) is open, Ctrl+B and Ctrl+I make the selected
+// text bold or italic and close the menu, as in a word processor: the same as Style One Token > Bold / Italic.
+//
 // Style One Token gets Bold and Italic too: they make only that one occurrence bold or italic. Those
 // ranges are kept in an indicator of our own (NPPM_ALLOCATEINDICATOR, never drawn), so they move with
 // the text, and the wrapped lexer makes them bold or italic like the occurrences of a token.
@@ -825,6 +828,38 @@ bool sameText(const Rule& r, const std::wstring& t)
 
 bool isRealPath(const std::wstring& p) { return p.find(L'\\') != std::wstring::npos || p.find(L'/') != std::wstring::npos; }
 
+// Ctrl+B and Ctrl+I while a menu is open (a menu runs its own message loop, so accelerators never see them):
+// the key closes the menu and is remembered, for the code that opened it to act on once it is closed.
+class MenuKeys {
+public:
+    explicit MenuKeys(bool on)
+    {
+        s_pressed = 0;
+        if (on) _hook = ::SetWindowsHookExW(WH_MSGFILTER, filter, nullptr, ::GetCurrentThreadId());
+    }
+    ~MenuKeys() { if (_hook) ::UnhookWindowsHookEx(_hook); }
+    MenuKeys(const MenuKeys&) = delete;
+    MenuKeys& operator=(const MenuKeys&) = delete;
+    int pressed() const { return s_pressed; }
+
+private:
+    static LRESULT CALLBACK filter(int code, WPARAM w, LPARAM l)
+    {
+        const MSG* msg = reinterpret_cast<const MSG*>(l);
+        if (code == MSGF_MENU && msg && msg->message == WM_KEYDOWN && (::GetKeyState(VK_CONTROL) & 0x8000) &&
+            !(::GetKeyState(VK_MENU) & 0x8000) && !(::GetKeyState(VK_SHIFT) & 0x8000) && (msg->wParam == 'B' || msg->wParam == 'I'))
+        {
+            s_pressed = msg->wParam == 'B' ? F_BOLD : F_ITALIC;
+            ::EndMenu();
+            return TRUE;   // the menu doesn't see the key
+        }
+        return ::CallNextHookEx(nullptr, code, w, l);
+    }
+    static int s_pressed;
+    HHOOK _hook = nullptr;
+};
+int MenuKeys::s_pressed = 0;
+
 class TokenStyles : public Module, public MsgWindow {
 public:
     const wchar_t* key() const override { return L"TokenStyles"; }
@@ -1518,8 +1553,8 @@ private:
         if (::GetMenuState(m, g_ids[CMD_ONE_BOLD], MF_BYCOMMAND) == static_cast<UINT>(-1))
         {
             ::AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-            ::AppendMenuW(m, MF_STRING, g_ids[CMD_ONE_BOLD], L"Bold");
-            ::AppendMenuW(m, MF_STRING, g_ids[CMD_ONE_ITALIC], L"Italic");
+            ::AppendMenuW(m, MF_STRING, g_ids[CMD_ONE_BOLD], L"Bold\tCtrl+B");
+            ::AppendMenuW(m, MF_STRING, g_ids[CMD_ONE_ITALIC], L"Italic\tCtrl+I");
         }
         const int f = oneOffAt(views.sci(views.current()));
         ::CheckMenuItem(m, g_ids[CMD_ONE_BOLD], MF_BYCOMMAND | ((f & F_BOLD) ? MF_CHECKED : MF_UNCHECKED));
@@ -1639,8 +1674,8 @@ private:
         ::AppendMenuW(m, MF_STRING | (usable ? 0 : MF_GRAYED) | (r && (r->flags & F_ITALIC) ? MF_CHECKED : 0), 11, L"&Italic");
         const int one = oneOffAt(h);
         const UINT oneOk = (usable && g_oneInd >= 0) ? 0 : MF_GRAYED;
-        ::AppendMenuW(m, MF_STRING | oneOk | ((one & F_BOLD) ? MF_CHECKED : 0), 14, L"Bold, this &one only");
-        ::AppendMenuW(m, MF_STRING | oneOk | ((one & F_ITALIC) ? MF_CHECKED : 0), 15, L"Italic, this o&ne only");
+        ::AppendMenuW(m, MF_STRING | oneOk | ((one & F_BOLD) ? MF_CHECKED : 0), 14, L"Bold, this &one only\tCtrl+B");
+        ::AppendMenuW(m, MF_STRING | oneOk | ((one & F_ITALIC) ? MF_CHECKED : 0), 15, L"Italic, this o&ne only\tCtrl+I");
         ::AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
         ::AppendMenuW(m, MF_STRING | (r ? 0 : MF_GRAYED), 12, L"&Clear this token");
         ::AppendMenuW(m, MF_STRING | (anyRules ? 0 : MF_GRAYED), 13, L"Clear &all tokens");
@@ -1655,7 +1690,13 @@ private:
         ++s_stats.menus;
         HWND owner = views.host(views.viewOf(h));
         ::SetForegroundWindow(owner);
-        const UINT cmd = static_cast<UINT>(::TrackPopupMenuEx(m, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RIGHTBUTTON, pt.x, pt.y, owner, nullptr));
+        UINT cmd = 0;
+        {
+            MenuKeys keys(g_oneInd >= 0 && usable);
+            cmd = static_cast<UINT>(::TrackPopupMenuEx(m, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RIGHTBUTTON, pt.x, pt.y, owner, nullptr));
+            if (keys.pressed() == F_BOLD) cmd = 14;
+            else if (keys.pressed() == F_ITALIC) cmd = 15;
+        }
         ::DestroyMenu(m);
         for (HBITMAP b : sw) if (b) ::DeleteObject(b);
         ::SetFocus(h);
@@ -1711,8 +1752,15 @@ private:
                 if (views.viewOf(reinterpret_cast<HWND>(w)) >= 0)
                 {
                     self->_editorMenu = true; self->_editorMenuSeen = false;
-                    LRESULT r = ::DefSubclassProc(h, m, w, l);
+                    int pressed = 0;
+                    LRESULT r = 0;
+                    {
+                        MenuKeys keys(g_oneInd >= 0);   // Ctrl+B / Ctrl+I while the menu is open
+                        r = ::DefSubclassProc(h, m, w, l);
+                        pressed = keys.pressed();
+                    }
                     self->_editorMenu = false;
+                    if (pressed) self->actOne(pressed);
                     return r;
                 }
                 break;

@@ -60,6 +60,7 @@ bool buildSettingsMenu()
     addJetBrainsCommands(g_sub[PAGE_EDITING], ::GetMenuItemCount(g_sub[PAGE_EDITING]) - 2);
     addTokenCommands(g_sub[PAGE_HIGHLIGHT], ::GetMenuItemCount(g_sub[PAGE_HIGHLIGHT]) - 2);
     addNoteCommands(g_sub[PAGE_NOTE], ::GetMenuItemCount(g_sub[PAGE_NOTE]) - 2);
+    buildOtherWindowsMenu(kex, PAGE_COUNT);   // below the pages: "Tabs in Other Windows"
     ::DrawMenuBar(npp._nppHandle);
     return true;
 }

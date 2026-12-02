@@ -148,12 +148,12 @@ static LRESULT CALLBACK mainSubclass(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PT
         // the KEX group in the Settings menu (SettingsMenu.cpp)
         if (l == 0 && HIWORD(w) <= 1)
         {
-            try { if (settingsMenuCommand(LOWORD(w))) return 0; }
+            try { if (settingsMenuCommand(LOWORD(w)) || otherWindowsCommand(LOWORD(w))) return 0; }
             catch (...) { log(L"exception in a KEX Settings menu command"); return 0; }
         }
         break;
     case WM_INITMENUPOPUP:
-        try { settingsMenuPopup(reinterpret_cast<HMENU>(w)); } catch (...) {}
+        try { settingsMenuPopup(reinterpret_cast<HMENU>(w)); otherWindowsPopup(reinterpret_cast<HMENU>(w)); } catch (...) {}
         break;
     case WM_COPYDATA:
     {
@@ -166,8 +166,11 @@ static LRESULT CALLBACK mainSubclass(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PT
         }
         break;
     }
-    case WM_WINDOWPOSCHANGED:
     case WM_ACTIVATEAPP:
+        // the window notes the desktop it is on, for its session (DesktopSync.cpp)
+        if (w) { try { desktopTrackWindow(false); } catch (...) {} }
+        [[fallthrough]];
+    case WM_WINDOWPOSCHANGED:
     case WM_SIZE:
     {
         LRESULT r = ::DefSubclassProc(h, m, w, l);
@@ -241,6 +244,7 @@ static void onReady()
     if (selfTestMode) useFakeDesktops(true);
     try { desktopLoadPendingCopy(); }   // a new window on its own desktop: the first window's tabs, before the features start
     catch (...) { log(L"exception while opening the copied tabs"); }
+    try { desktopTrackWindow(false); } catch (...) {}
 
     // Startup self-check: every module verifies what it relies on, then the enabled ones start.
     for (int i = 0; i < M_COUNT; ++i)
@@ -314,6 +318,7 @@ void setInfo(HINSTANCE inst, const NppData& d)
         modules[M_TABFOLD] = createTabFold();
         modules[M_GLINT] = createSaveGlint();
         modules[M_MOTION] = createEditMotion();
+        modules[M_WORDS] = createWordCount();
     }
     catch (...) { for (Module*& m : modules) m = nullptr; }
 }
@@ -334,6 +339,9 @@ void notify(SCNotification* n)
         case NPPN_READY:
             onReady();
             return;
+        case NPPN_BEFORESHUTDOWN:
+            try { desktopTrackWindow(true); } catch (...) {}   // the desktop its session is closed on
+            break;
         case NPPN_SHUTDOWN:
             for (int i = 0; i < M_COUNT; ++i)
                 if (modules[i] && modules[i]->isEnabled()) { try { modules[i]->onNotify(n); } catch (...) {} }

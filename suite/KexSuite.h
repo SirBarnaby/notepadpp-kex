@@ -178,9 +178,10 @@ Module* createTabSwipe();
 Module* createTabFold();
 Module* createSaveGlint();
 Module* createEditMotion();
+Module* createWordCount();
 
 enum ModuleId { M_LETTERS = 0, M_CARET, M_HOTKEY, M_TABS, M_DESKTOP, M_SNAP, M_KEYS, M_GLASS, M_TOKENS, M_FLASH, M_SLIDE, M_SPLASH, M_SWIPE,
-                M_TABFOLD, M_GLINT, M_MOTION, M_COUNT };
+                M_TABFOLD, M_GLINT, M_MOTION, M_WORDS, M_COUNT };
 extern Module* modules[M_COUNT];
 
 // Core services used across modules.
@@ -195,6 +196,7 @@ HWND settingsDialog();             // the window, while it is open
 int pageOfModule(int module);      // the page a feature's settings are on
 const wchar_t* pageTitle(int page);   // "Editing", "Tabs", ...
 void openSettings(int page = -1);  // open it on a page (-1: the one shown last)
+void openSettingsBeside(int page, HWND anchor);   // the same, from a KEX window outside Notepad++, placed beside it
 void settingsThemeChanged();       // NPPN_DARKMODECHANGED
 // The KEX menu in the menu bar (SettingsMenu.cpp): a submenu per settings page, with a switch for each
 // feature on it, the features' commands and "Settings..." to open the page; then "Settings...".
@@ -284,6 +286,7 @@ bool swipeSwitching(HWND view);
 struct SwipeStats { int gestures = 0, slides = 0, commits = 0, cancels = 0, textScrolls = 0, notches = 0, edges = 0, lastDir = 0;
                     double lastPos = 0; bool active = false, holding = false, rawRegistered = false; int fingers = -1;
                     int settleMs = 0;   // a whole swipe's settle at the speeds now
+                    int lastSettleMs = 0;   // the last settle's time (from where it was let go, at the speed it had)
                     std::wstring trace; };   // the last decisions, for the self-test's log
 SwipeStats swipeStats();
 void swipeTestFingers(int n);   // self-test: pretend this many fingers are on a precision touchpad (-1 = the real one)
@@ -295,6 +298,11 @@ struct TabMotionStats { int folds = 0, unfolds = 0, foldBulk = 0, foldSkipped = 
                         // tab's band crosses the middle of the tab, where the line's band is (view x) and that middle
                         double tabGlintDelay = -1, lineGlintDelay = -1; float lineAtCross = 0, tabMiddle = 0; int glintMs = 0; };
 TabMotionStats tabMotionStats();
+// The tab bar during a touchpad swipe: cross-fades from the bar as it was to the bar with the tab beside active.
+bool tabBarFadeBegin(HWND bar);    // before the tab beside is activated: covers the bar with a picture of it
+void tabBarFadeAfter();            // after: pictures the bar as it is now
+void tabBarFadeTo(double t);       // 0 = as it was, 1 = as it is
+void tabBarFadeEnd();              // the real bar shows again
 void tabMotionTestFreeze(double fraction);   // <0 = run normally
 bool tabMotionTestSave(HWND target, const std::wstring& file);   // the overlay's picture now, as a .bmp
 // what Scintilla's smooth caret drew in the focused view at its last paint (KexScintilla.h)
@@ -312,6 +320,7 @@ void smoothCaretApply(HWND sciHwnd, bool on);   // another editor (the quick not
 struct HotkeyStats { bool registered = false; bool byOtherNpp = false; DWORD lastError = 0; UINT mods = 0, vk = 0; int presses = 0; std::wstring text; bool noteOpen = false;
                      int indents = 0;            // Enter kept the line above's indentation
                      int pins = 0, resets = 0;   // the pin: pinned where it was, sent back to the middle
+                     int settingsOpened = 0;     // the gear beside the pin opened the quick note's settings
                      int otherDesktopFg = 0;     // opened while the foreground window was on another desktop (not given the focus back)
                      int focusFallbacks = 0;     // hidden with the focus going to another window of this desktop than the one it came from
                      HWND lastFocusTo = nullptr;
@@ -319,6 +328,10 @@ struct HotkeyStats { bool registered = false; bool byOtherNpp = false; DWORD las
                      float zoomScale = 0, zoomAlpha = 0; bool zoomOpening = false, zoomLive = false;
                      int fadeMs = 0, glideMs = 0; };   // the fade and the glide back to the middle at the speeds now
 HotkeyStats hotkeyStats();
+
+// Word counts in the status bar (WordCount.cpp).
+struct WordStats { int docCounts = 0, selCounts = 0, slices = 0, edits = 0; };
+WordStats wordStats();
 void quickNoteZoomFreeze(double fraction);   // self-test: the zoom stops at this fraction (<0 = runs normally)
 void hotkeyPress();              // run the same code path as WM_HOTKEY
 bool hotkeyApply(UINT mods, UINT vk);   // store + re-register; true when registered
@@ -338,6 +351,8 @@ TabsStats tabsStats();
 void tabsTestClick(int index);
 struct SnapStats { bool visible = false; RECT target{}; RECT window{}; int alpha = 0; int shows = 0; int moves = 0; int cancels = 0;
                    bool lifted = false; RECT lift{}; int liftAlpha = 0; int lifts = 0;
+                   int flights = 0;      // the lifted tab flew to where it landed
+                   int morphs = 0, morphSkipped = 0, morphFrames = 0; bool morphing = false;   // the views gliding to a new layout
                    int glideMs = 0; };   // the preview's glide at the speeds now
 SnapStats snapStats();
 struct JetBrainsStats { int handled = 0; int grows = 0; std::wstring last; };
@@ -391,7 +406,26 @@ void fakeSwitchTo(int i);
 int fakeWindowDesktop(HWND h);
 std::wstring guidStr(const GUID& g);
 bool guidFromStr(const std::wstring& s, GUID* g);
+std::vector<GUID> desktopOrder();       // the desktops in Task View's order
 struct DesktopStats { bool newWindow = false; int copiedTabs = -1; int served = 0; std::wstring lastAction; };
+// Tabs follow their window (DesktopSync.cpp): every session and the desktop its window was last on.
+struct SessionPlace { std::wstring key; std::wstring desktop; ULONGLONG time = 0; bool open = false; };
+std::wstring desktopNow();                           // the desktop the user is on, "" when Windows doesn't say
+void desktopTrackWindow(bool closing);               // this window notes the desktop it is on
+std::wstring sessionFileOf(const std::wstring& key);
+bool sessionIsOpen(const std::wstring& key);
+std::vector<SessionPlace> otherSessions();
+// shared file and time helpers (DesktopSync.cpp)
+ULONGLONG fileTimeValue(const FILETIME& ft);
+ULONGLONG nowTime();
+std::wstring kexTempFolder();                        // %TEMP%\KEX-Notepad++ (made if missing)
+void removeFolder(const std::wstring& dir);          // its files, then the folder
+// KEX > Tabs in Other Windows (OtherWindows.cpp)
+bool buildOtherWindowsMenu(HMENU kexMenu, int position);
+void otherWindowsPopup(HMENU m);
+bool otherWindowsCommand(UINT id);
+struct OtherWindowsStats { int built = 0, sessions = 0, unsaved = 0, opened = 0, moved = 0; std::wstring last; };
+OtherWindowsStats otherWindowsStats();
 DesktopStats desktopStats();
 const std::wstring& logFileName();   // kex.log, or kex-desktop-<id>.log in a window for another desktop
 

@@ -683,7 +683,7 @@ int pressHotkey()
 
 // The on/off tick of a feature on its KEX Settings page, clicked the way the user does it.
 const int kEnableBox[M_COUNT] = { IDC_L_EN, IDC_C_EN, IDC_H_EN, IDC_T_EN, IDC_D_EN, IDC_S_EN, IDC_J_EN, IDC_G_EN, IDC_K_EN, IDC_E_EN, IDC_W_EN, IDC_P_EN, IDC_SW_EN,
-                                  IDC_F_EN, IDC_GL_EN, IDC_M_EN };
+                                  IDC_F_EN, IDC_GL_EN, IDC_M_EN, IDC_WC_EN };
 HWND enableBox(int module)
 {
     if (!prefPage(pageOfModule(module))) { openSettings(); pump(300); }

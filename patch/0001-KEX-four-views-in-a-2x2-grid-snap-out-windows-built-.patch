@@ -1,4 +1,4 @@
-From 5dd1028cb01192f7b5be56801e0a75f1e444599a Mon Sep 17 00:00:00 2001
+From 978b13cac2c4ac168759e48a85b2f422fb24c255 Mon Sep 17 00:00:00 2001
 From: KEX patch <noreply@anthropic.com>
 Date: Sun, 11 Oct 2026 15:07:35 +0000
 Subject: [PATCH] KEX: four views in a 2x2 grid, snap-out windows, built-in KEX
@@ -46,20 +46,20 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_01KLNHuTvRwta8ebaSJBmh3h
 ---
  PowerEditor/gcc/makefile                      |    1 +
- PowerEditor/src/KexViews.cpp                  | 1311 ++++++++++++++
- PowerEditor/src/MISC/PluginsManager/KexApi.h  |   87 +
- .../src/MISC/PluginsManager/KexSuiteHost.h    |   52 +
+ PowerEditor/src/KexViews.cpp                  | 1360 +++++++++++++++
+ PowerEditor/src/MISC/PluginsManager/KexApi.h  |   90 +
+ .../src/MISC/PluginsManager/KexSuiteHost.h    |   70 +
  .../MISC/PluginsManager/PluginsManager.cpp    |   72 +-
  .../src/MISC/PluginsManager/PluginsManager.h  |    7 +
- PowerEditor/src/Notepad_plus.cpp              |  501 +++---
- PowerEditor/src/Notepad_plus.h                |   71 +-
+ PowerEditor/src/Notepad_plus.cpp              |  520 +++---
+ PowerEditor/src/Notepad_plus.h                |   72 +-
  PowerEditor/src/Notepad_plus.rc               |    9 +-
  PowerEditor/src/Notepad_plus_Window.cpp       |    2 +-
  PowerEditor/src/Notepad_plus_Window.h         |    4 +
- PowerEditor/src/NppBigSwitch.cpp              |  164 +-
+ PowerEditor/src/NppBigSwitch.cpp              |  167 +-
  PowerEditor/src/NppCommands.cpp               |  119 +-
  PowerEditor/src/NppIO.cpp                     |  311 ++--
- PowerEditor/src/NppNotification.cpp           |  137 +-
+ PowerEditor/src/NppNotification.cpp           |  146 +-
  PowerEditor/src/Parameters.cpp                |   72 +-
  PowerEditor/src/Parameters.h                  |   21 +
  PowerEditor/src/ScintillaComponent/Buffer.cpp |   22 +-
@@ -72,16 +72,16 @@ Claude-Session: https://claude.ai/code/session_01KLNHuTvRwta8ebaSJBmh3h
  .../src/WinControls/Grid/ShortcutMapper.h     |    1 +
  .../SplitterContainer/SplitterContainer.cpp   |    2 +
  .../SplitterContainer/SplitterContainer.h     |   14 +
- PowerEditor/src/WinControls/TabBar/TabBar.cpp |   16 +-
- PowerEditor/src/WinControls/TabBar/TabBar.h   |    9 +
- .../VerticalFileSwitcher.cpp                  |   15 +-
+ PowerEditor/src/WinControls/TabBar/TabBar.cpp |   72 +-
+ PowerEditor/src/WinControls/TabBar/TabBar.h   |   16 +
+ .../VerticalFileSwitcher.cpp                  |   19 +-
  .../VerticalFileSwitcherListView.cpp          |   12 +-
  .../src/WinControls/shortcut/shortcut.cpp     |   26 +-
  .../src/WinControls/shortcut/shortcut.h       |    1 +
  PowerEditor/src/localization.cpp              |    4 +-
  PowerEditor/src/menuCmdID.h                   |   21 +
  PowerEditor/src/resource.h                    |    7 +-
- PowerEditor/src/winmain.cpp                   |   11 +
+ PowerEditor/src/winmain.cpp                   |   21 +
  scintilla/include/KexScintilla.h              |  148 ++
  scintilla/src/EditView.cxx                    |   19 +-
  scintilla/src/EditView.h                      |   17 +
@@ -91,7 +91,7 @@ Claude-Session: https://claude.ai/code/session_01KLNHuTvRwta8ebaSJBmh3h
  scintilla/win32/ScintillaWin.cxx              |  387 ++++-
  scintilla/win32/SurfaceD2D.cxx                |   59 +-
  scintilla/win32/SurfaceGDI.cxx                |   18 +-
- 46 files changed, 4988 insertions(+), 546 deletions(-)
+ 46 files changed, 5155 insertions(+), 558 deletions(-)
  create mode 100644 PowerEditor/src/KexViews.cpp
  create mode 100644 PowerEditor/src/MISC/PluginsManager/KexApi.h
  create mode 100644 PowerEditor/src/MISC/PluginsManager/KexSuiteHost.h
@@ -112,10 +112,10 @@ index 3f38aa9..849daf5 100644
  
 diff --git a/PowerEditor/src/KexViews.cpp b/PowerEditor/src/KexViews.cpp
 new file mode 100644
-index 0000000..9e50971
+index 0000000..1f36bff
 --- /dev/null
 +++ b/PowerEditor/src/KexViews.cpp
-@@ -0,0 +1,1311 @@
+@@ -0,0 +1,1360 @@
 +// This file is part of the KEX four-view patch for Notepad++.
 +//
 +// This program is free software: you can redistribute it and/or modify
@@ -142,6 +142,7 @@ index 0000000..9e50971
 +
 +#include <algorithm>
 +#include <cmath>
++#include <ctime>
 +#include <string>
 +#include "Notepad_plus.h"
 +#include "Notepad_plus_Window.h"
@@ -920,10 +921,11 @@ index 0000000..9e50971
 +	return column[col];
 +}
 +
-+Notepad_plus::KexSnapTarget Notepad_plus::kexSnapTargetAt(POINT screenPoint, bool clone)
++Notepad_plus::KexSnapTarget Notepad_plus::kexSnapTargetAt(POINT screenPoint, bool clone, int source)
 +{
 +	KexSnapTarget none;
-+	const int source = currentView();
++	if (source < 0 || source >= NB_VIEWS)
++		source = currentView();
 +	HWND hNpp = _pPublicInterface->getHSelf();
 +	HWND hit = kexsuite::windowFromPoint(screenPoint);
 +	if (!hit)
@@ -1018,14 +1020,21 @@ index 0000000..9e50971
 +
 +// A tab was dropped at screenPoint with tab snapping on. False = the drop was outside every
 +// Notepad++ window, so the usual handling applies (a window of its own, or another instance).
-+bool Notepad_plus::kexSnapDrop(POINT screenPoint, bool clone)
++bool Notepad_plus::kexSnapDrop(POINT screenPoint, bool clone, int source, BufferID buffer)
 +{
 +	kexsuite::tabSnapPreview(nullptr);
-+	const KexSnapTarget target = kexSnapTargetAt(screenPoint, clone);
++	if (source < 0 || source >= NB_VIEWS)
++		source = currentView();
++	const KexSnapTarget target = kexSnapTargetAt(screenPoint, clone, source);
 +	if (target.view != -1)
 +	{
-+		docGotoAnotherEditView(clone ? TransferClone : TransferMove, target.view);
++		// the views glide to their new places (the suite pictures them before and after)
++		kexsuite::viewsMorph(KEX_MORPH_BEFORE, target.view);
++		if (source != currentView())
++			switchEditViewTo(source); // the dragged tab's view, which the press no longer made current
++		docGotoAnotherEditView(clone ? TransferClone : TransferMove, target.view, buffer);
 +		checkSyncState();
++		kexsuite::viewsMorph(KEX_MORPH_AFTER, target.view);
 +		return true;
 +	}
 +
@@ -1036,7 +1045,8 @@ index 0000000..9e50971
 +
 +void Notepad_plus::kexOnTabDrag(int state, HWND tabBar)
 +{
-+	kexsuite::tabDragged(tabBar, state);
++	const int source = kexViewOfControl(tabBar);
++	kexsuite::tabDragged(tabBar, state, source != -1 ? kexDocTab(source)->kexDraggedIndex() : -1);
 +	if (state == KEX_TABDRAG_STARTED)
 +		return;
 +	if (state == KEX_TABDRAG_MOVED && kexsuite::tabSnapOn())
@@ -1044,7 +1054,7 @@ index 0000000..9e50971
 +		POINT p{};
 +		::GetCursorPos(&p);
 +		const bool clone = (::GetKeyState(VK_LCONTROL) & 0x80000000) != 0; // as the drop handler reads it
-+		const KexSnapTarget target = kexSnapTargetAt(p, clone);
++		const KexSnapTarget target = kexSnapTargetAt(p, clone, source);
 +		kexsuite::tabSnapPreview(target.view != -1 ? &target.preview : nullptr);
 +	}
 +	else
@@ -1165,7 +1175,7 @@ index 0000000..9e50971
 +	return static_cast<int>(session.kexNbFiles());
 +}
 +
-+int Notepad_plus::kexLoadDesktopCopy(const wchar_t* folder)
++int Notepad_plus::kexLoadDesktopCopy(const wchar_t* folder, bool kexKeepUnsaved)
 +{
 +	if (!folder || !*folder)
 +		return -1;
@@ -1208,8 +1218,9 @@ index 0000000..9e50971
 +	}
 +
 +	// files opened from the command line stay last and active, as if they were opened after the copied tabs
++	// (not when tabs are brought into a window in use: its tabs stay where they are)
 +	vector<BufferID> commandLineFiles;
-+	for (size_t i = 0; i < _mainDocTab.nbItem(); ++i)
++	for (size_t i = 0; !kexKeepUnsaved && i < _mainDocTab.nbItem(); ++i)
 +	{
 +		BufferID id = _mainDocTab.getBufferByIndex(i);
 +		Buffer* buf = MainFileManager.getBufferByID(id);
@@ -1222,15 +1233,35 @@ index 0000000..9e50971
 +	loadSession(session, isSnapshotMode);
 +
 +	// The copies start unmodified: closing this window does not ask to save what the other one still has.
++	// Tabs brought here from another window's session (KEX > Tabs in Other Windows) stay unsaved instead,
++	// backed up in this window's own backup folder at once, as if they had been typed here.
++	const wstring ownBackups = nppParam.kexBackupDir();
++	if (kexKeepUnsaved && !doesDirectoryExist(ownBackups.c_str()))
++		::CreateDirectory(ownBackups.c_str(), NULL);
++	wchar_t stamp[32] = {}; // named as Notepad++ names its backups (FileManager::backupCurrentBuffer)
++	const time_t now = time(nullptr);
++	if (const struct tm* today = localtime(&now))
++		wcsftime(stamp, 32, L"%Y-%m-%d_%H%M%S", today);
 +	for (size_t i = 0; i < MainFileManager.getNbBuffers(); ++i)
 +	{
 +		Buffer* buf = MainFileManager.getBufferByIndex(i);
 +		const wstring backup = buf->getBackupFileName();
-+		if (!backup.empty() && backup.compare(0, dir.size(), dir) == 0)
++		if (backup.empty() || backup.compare(0, dir.size(), dir) != 0)
++			continue;
++		if (kexKeepUnsaved)
 +		{
-+			buf->setBackupFileName(wstring());
-+			buf->setDirty(false);
++			wstring own = ownBackups + buf->getFileName() + L"@" + stamp;
++			for (int n = 2; doesFileExist(own.c_str()); ++n)
++				own = ownBackups + buf->getFileName() + L"@" + stamp + L"-" + std::to_wstring(n);
++			if (::CopyFileW(backup.c_str(), own.c_str(), TRUE))
++			{
++				buf->setBackupFileName(own);
++				continue;
++			}
 +		}
++		buf->setBackupFileName(wstring());
++		if (!kexKeepUnsaved)
++			buf->setDirty(false);
 +	}
 +
 +	for (BufferID id : commandLineFiles)
@@ -1249,6 +1280,13 @@ index 0000000..9e50971
 +		activateBuffer(activeCommandLineFile, MAIN_VIEW);
 +	}
 +	return static_cast<int>(session.kexNbFiles());
++}
++
++void Notepad_plus::kexSetStatusWidths(UINT dpi)
++{
++	const bool words = kexsuite::statusWordsOn();
++	_statusBar.setPartWidth(STATUSBAR_DOC_SIZE, DPIManagerV2::scale(words ? 310 : 220, dpi));
++	_statusBar.setPartWidth(STATUSBAR_CUR_POS, DPIManagerV2::scale(words ? 350 : 260, dpi));
 +}
 +
 +LRESULT Notepad_plus::kexProcessMessage(UINT message, WPARAM wParam, LPARAM lParam)
@@ -1319,7 +1357,7 @@ index 0000000..9e50971
 +			return kexSaveDesktopCopy(reinterpret_cast<const wchar_t*>(lParam));
 +
 +		case NPPM_KEX_LOADDESKTOPCOPY:
-+			return kexLoadDesktopCopy(reinterpret_cast<const wchar_t*>(lParam));
++			return kexLoadDesktopCopy(reinterpret_cast<const wchar_t*>(lParam), wParam != 0);
 +
 +		case NPPM_KEX_ADDCOMMANDS:
 +		{
@@ -1387,6 +1425,17 @@ index 0000000..9e50971
 +			kexsuite::showSettings(static_cast<int>(wParam)); // the KEX Settings window, on that page
 +			return TRUE;
 +
++		case NPPM_KEX_REFRESHSTATUS:
++		{
++			if (wParam == 0) // the parts' widths may change too
++			{
++				kexSetStatusWidths(DPIManagerV2::getDpiForWindow(_pPublicInterface->getHSelf()));
++				::SendMessage(_pPublicInterface->getHSelf(), WM_SIZE, 0, 0); // lays the parts out again
++			}
++			updateStatusBar();
++			return TRUE;
++		}
++
 +		case NPPM_INTERNAL_KEX_TABDRAG:
 +		{
 +			kexOnTabDrag(static_cast<int>(wParam), reinterpret_cast<HWND>(lParam));
@@ -1429,10 +1478,10 @@ index 0000000..9e50971
 +}
 diff --git a/PowerEditor/src/MISC/PluginsManager/KexApi.h b/PowerEditor/src/MISC/PluginsManager/KexApi.h
 new file mode 100644
-index 0000000..bb42706
+index 0000000..8e86197
 --- /dev/null
 +++ b/PowerEditor/src/MISC/PluginsManager/KexApi.h
-@@ -0,0 +1,87 @@
+@@ -0,0 +1,90 @@
 +// KexApi.h - messages added to Notepad++ by the KEX four-view patch.
 +//
 +// The patch gives Notepad++ four editing views (0 = main, 1 = second, 2 = third, 3 = fourth)
@@ -1479,7 +1528,8 @@ index 0000000..bb42706
 +// tabs there: a session file plus a copy of each untitled tab. LRESULT: tabs written, -1 on failure.
 +#define NPPM_KEX_SAVEDESKTOPCOPY      (KEX_USER + 12)
 +// lParam: a folder written by NPPM_KEX_SAVEDESKTOPCOPY. Opens those tabs here; files already open from
-+// the command line stay last and active. LRESULT: tabs opened, -1 on failure.
++// the command line stay last and active. wParam: 0 = the copies start unmodified, 1 = they stay unsaved tabs of
++// this window (backed up here at once). LRESULT: tabs opened, -1 on failure.
 +#define NPPM_KEX_LOADDESKTOPCOPY      (KEX_USER + 13)
 +// wParam: a page of the KEX Settings window (0 "Editing", 1 "Tabs", 2 "Windows", 3 "Highlighting",
 +// 4 "Quick Note", 5 "Effects"). Opens KEX > Settings... on that page. LRESULT: TRUE.
@@ -1520,12 +1570,14 @@ index 0000000..bb42706
 +// Ctrl+Tab order (a higher number is more recent; Notepad++ raises it on every switch), -1 if there is no
 +// such buffer. A tab shown only for a moment (a touchpad swipe that slides back) puts the order back with it.
 +#define NPPM_KEX_RECENTTAG            (KEX_USER + 20)
++// The status bar again. wParam 0: its parts' widths (the word counts make them wider) and its text; 1: only its text.
++#define NPPM_KEX_REFRESHSTATUS        (KEX_USER + 21)
 diff --git a/PowerEditor/src/MISC/PluginsManager/KexSuiteHost.h b/PowerEditor/src/MISC/PluginsManager/KexSuiteHost.h
 new file mode 100644
-index 0000000..f8bb71f
+index 0000000..a125807
 --- /dev/null
 +++ b/PowerEditor/src/MISC/PluginsManager/KexSuiteHost.h
-@@ -0,0 +1,52 @@
+@@ -0,0 +1,70 @@
 +// KexSuiteHost.h - the KEX suite (falling letters, smooth caret, quick note, F12 hover tabs, tab
 +// snapping, the same Notepad++ on every virtual desktop, the glass text area, live token styles) is built into notepad++.exe. Its sources
 +// live in PowerEditor/src/KexSuite (kex-patch.sh copies them in from the KEX repository's suite/
@@ -1550,7 +1602,20 @@ index 0000000..f8bb71f
 +void tabSnapPreview(const RECT* screenRect);                                   // nullptr hides it
 +// Every step of a tab drag (KEX_TABDRAG_STARTED, _MOVED, _OVERTABS, _ENDED in TabBar.h): the suite
 +// lifts the dragged tab off the bar and lets it follow the mouse.
-+void tabDragged(HWND tabBar, int state);
++void tabDragged(HWND tabBar, int state, int tabIndex);                         // tabIndex: the dragged tab, where it is now
++// A press on a tab that isn't the active one only picks it up (it switches when the click ends without a drag),
++// so a tab can be dragged to another view without its own view switching to it first.
++bool tabClickOnRelease();
++// A dropped tab changes the layout of the views (one opens, one closes, or the tab just moves): the suite
++// pictures the views before and after and lets them glide from one to the other.
++#define KEX_MORPH_BEFORE 0
++#define KEX_MORPH_AFTER 1
++void viewsMorph(int phase, int targetView);
++
++// The status bar's word counts: which 0 = the document's ("    words: 1,234"), 1 = the selection's (" | 12 words").
++// Returns false (out untouched) when the feature is off or there is nothing to add.
++bool statusWords(HWND view, int which, wchar_t* out, int len);
++bool statusWordsOn();   // the status bar's length and position parts get wider for them
 +
 +// ::WindowFromPoint for the core: the glass text area puts a click catcher behind the window, and
 +// this sees through it to the view the user actually points at.
@@ -1575,7 +1640,12 @@ index 0000000..f8bb71f
 +// own session (desktopKey receives the name for its session file and backup folder, empty when the
 +// desktop can't be identified). It opens with that session when the desktop had one, otherwise with a
 +// copy of the other window's tabs (called before the suite is set up; settingsDir holds kex.ini).
++// Tabs follow their window: the session given is the one whose window was last on this desktop and is not open
++// now ("main" for the main session, which this process then uses as the first one would).
 +HWND desktopHandOff(HWND running, const wchar_t* settingsDir, wchar_t* desktopKey, int keyLen);
++// The first Notepad++ (none running): the session of the window last used on this desktop, in key. false: the main
++// session, as always.
++bool desktopFirstSession(const wchar_t* settingsDir, wchar_t* key, int keyLen);
 +}
 +#endif
 diff --git a/PowerEditor/src/MISC/PluginsManager/PluginsManager.cpp b/PowerEditor/src/MISC/PluginsManager/PluginsManager.cpp
@@ -1764,7 +1834,7 @@ index 5255325..8ab2af2 100644
  	bool relayPluginMessages(UINT Message, WPARAM wParam, LPARAM lParam);
  
 diff --git a/PowerEditor/src/Notepad_plus.cpp b/PowerEditor/src/Notepad_plus.cpp
-index 9f7a9a2..03aa4f2 100644
+index 966430e..91f6671 100644
 --- a/PowerEditor/src/Notepad_plus.cpp
 +++ b/PowerEditor/src/Notepad_plus.cpp
 @@ -188,6 +188,8 @@ static constexpr ToolBarButtonUnit toolBarIcons[]{
@@ -1794,7 +1864,7 @@ index 9f7a9a2..03aa4f2 100644
  
  	// Document Map
  	drawDocumentMapColoursFromStylerArray();
-@@ -560,6 +566,15 @@ LRESULT Notepad_plus::init(HWND hwnd)
+@@ -560,14 +566,22 @@ LRESULT Notepad_plus::init(HWND hwnd)
  	bool isVertical = (nppGUI._splitterPos == POS_VERTICAL);
  
  	const int splitterSizeDyn = DPIManagerV2::scale(splitterSize, dpi);
@@ -1810,7 +1880,16 @@ index 9f7a9a2..03aa4f2 100644
  	_subSplitter.init(_pPublicInterface->getHinst(), hwnd);
  	_subSplitter.create(&_mainDocTab, &_subDocTab, splitterSizeDyn, SplitterMode::DYNAMIC, 50, isVertical);
  
-@@ -764,6 +779,8 @@ LRESULT Notepad_plus::init(HWND hwnd)
+ 	//--Status Bar Section--//
+ 	bool willBeShown = nppGUI._statusBarShow;
+ 	_statusBar.init(_pPublicInterface->getHinst(), hwnd, 6);
+-	_statusBar.setPartWidth(STATUSBAR_DOC_SIZE, DPIManagerV2::scale(220, dpi));
+-	_statusBar.setPartWidth(STATUSBAR_CUR_POS, DPIManagerV2::scale(260, dpi));
++	kexSetStatusWidths(dpi); // KEX: room for the word counts
+ 	_statusBar.setPartWidth(STATUSBAR_EOF_FORMAT, DPIManagerV2::scale(110, dpi));
+ 	_statusBar.setPartWidth(STATUSBAR_UNICODE_TYPE, DPIManagerV2::scale(120, dpi));
+ 	_statusBar.setPartWidth(STATUSBAR_TYPING_MODE, DPIManagerV2::scale(45, dpi));
+@@ -764,6 +778,8 @@ LRESULT Notepad_plus::init(HWND hwnd)
  	::EnableMenuItem(_mainMenuHandle, IDM_SEARCH_FINDNEXT, MF_BYCOMMAND | MF_DISABLED | MF_GRAYED);
  	::EnableMenuItem(_mainMenuHandle, IDM_SEARCH_FINDPREV, MF_BYCOMMAND | MF_DISABLED | MF_GRAYED);
  
@@ -1819,7 +1898,7 @@ index 9f7a9a2..03aa4f2 100644
  	//Main menu is loaded, now load editor context menu items
  	nppParam.getContextMenuFromXmlTree(_mainMenuHandle, _pluginsManager.getMenuHandle());
  
-@@ -1007,8 +1024,12 @@ LRESULT Notepad_plus::init(HWND hwnd)
+@@ -1007,8 +1023,12 @@ LRESULT Notepad_plus::init(HWND hwnd)
  	//Load initial docs into doctab
  	loadBufferIntoView(_mainEditView.getCurrentBufferID(), MAIN_VIEW);
  	loadBufferIntoView(_subEditView.getCurrentBufferID(), SUB_VIEW);
@@ -1832,7 +1911,7 @@ index 9f7a9a2..03aa4f2 100644
  
  	_mainEditView.grabFocus();
  
-@@ -1032,12 +1053,18 @@ void Notepad_plus::killAllChildren()
+@@ -1032,12 +1052,18 @@ void Notepad_plus::killAllChildren()
      _view3DocTab.destroy();
      _view4DocTab.destroy();
  
@@ -1851,7 +1930,7 @@ index 9f7a9a2..03aa4f2 100644
      _statusBar.destroy();
  
  	_scintillaCtrls4Plugins.destroy();
-@@ -1425,13 +1452,14 @@ bool Notepad_plus::replaceInOpenedFiles()
+@@ -1425,13 +1451,14 @@ bool Notepad_plus::replaceInOpenedFiles()
  		}
  	}
  
@@ -1870,7 +1949,7 @@ index 9f7a9a2..03aa4f2 100644
  			{
  				// cloned doc, replacements already done in main doc
  				continue;
-@@ -2507,12 +2535,13 @@ bool Notepad_plus::findInOpenedFiles()
+@@ -2507,12 +2534,13 @@ bool Notepad_plus::findInOpenedFiles()
  
  	size_t nbUniqueBuffers = _mainDocTab.nbItem();
  
@@ -1888,7 +1967,7 @@ index 9f7a9a2..03aa4f2 100644
  			{
  				continue;  // clone was already searched in main; skip re-searching in sub
  			}
-@@ -3741,7 +3770,7 @@ bool isUrl(wchar_t * text, int textLen, int start, int* segmentLen)
+@@ -3741,7 +3769,7 @@ bool isUrl(wchar_t * text, int textLen, int start, int* segmentLen)
  
  void Notepad_plus::removeAllHotSpot()
  {
@@ -1897,7 +1976,7 @@ index 9f7a9a2..03aa4f2 100644
  	for (DocTabView* pDocView : twoDocView)
  	{
  		for (size_t i = 0; i < pDocView->nbItem(); ++i)
-@@ -4187,29 +4216,39 @@ void Notepad_plus::setLanguage(LangType langType)
+@@ -4187,29 +4215,39 @@ void Notepad_plus::setLanguage(LangType langType)
  {
  	unsigned long MODEVENTMASK_ON = NppParameters::getInstance().getScintillaModEventMask();
  
@@ -1954,7 +2033,7 @@ index 9f7a9a2..03aa4f2 100644
  	}
  
  
-@@ -4425,6 +4464,7 @@ LangType Notepad_plus::menuID2LangType(int cmdID)
+@@ -4425,6 +4463,7 @@ LangType Notepad_plus::menuID2LangType(int cmdID)
  
  void Notepad_plus::setTitle()
  {
@@ -1962,7 +2041,7 @@ index 9f7a9a2..03aa4f2 100644
  	NppParameters& nppParams = NppParameters::getInstance();
  	const NppGUI & nppGUI = nppParams.getNppGUI();
  	//Get the buffer
-@@ -4445,7 +4485,7 @@ void Notepad_plus::setTitle()
+@@ -4445,7 +4484,7 @@ void Notepad_plus::setTitle()
  		result += buf->getFullPathName();
  	}
  	result += L" - ";
@@ -1971,7 +2050,7 @@ index 9f7a9a2..03aa4f2 100644
  
  	if (_isAdministrator)
  		result += L" [Administrator]";
-@@ -4469,15 +4509,18 @@ void Notepad_plus::activateNextDoc(bool direction)
+@@ -4469,15 +4508,18 @@ void Notepad_plus::activateNextDoc(bool direction)
  
  	if (curIndex >= nbDoc)
  	{
@@ -1994,7 +2073,28 @@ index 9f7a9a2..03aa4f2 100644
  			nbDoc = static_cast<int32_t>(_pDocTab->nbItem());
  		}
  		curIndex = nbDoc - 1;
-@@ -4772,13 +4815,15 @@ void Notepad_plus::dropFiles(HDROP hdrop)
+@@ -4677,6 +4719,10 @@ void Notepad_plus::updateStatusBar()
+ 	statusbarLengthLinesStr = stringReplace(statusbarLengthLinesStr, L"$STR_REPLACE1$", docLenStr);
+ 	statusbarLengthLinesStr = stringReplace(statusbarLengthLinesStr, L"$STR_REPLACE2$", nbLineStr);
+ 
++	wchar_t kexWords[64]{};
++	if (kexsuite::statusWords(_pEditView->getHSelf(), 0, kexWords, 64)) // KEX: "    words: 1,234"
++		statusbarLengthLinesStr += kexWords;
++
+ 	_statusBar.setText(statusbarLengthLinesStr.c_str(), STATUSBAR_DOC_SIZE);
+ 
+ 	wstring statusbarSelStr;
+@@ -4748,6 +4794,9 @@ void Notepad_plus::updateStatusBar()
+ 		statusbarSelStr += L" " + nbSelectionsStr + L" : " + multipleSelChars + L" | " + multipleSelLines;
+ 	}
+ 
++	if (!_pEditView->execute(SCI_GETSELECTIONEMPTY) && kexsuite::statusWords(_pEditView->getHSelf(), 1, kexWords, 64)) // KEX: " | 12 words"
++		statusbarSelStr += kexWords;
++
+ 	wstring lnStr = commafyInt(_pEditView->getCurrentLineNumber() + 1);
+ 	wstring colStr = commafyInt(_pEditView->getCurrentColumnNumber() + 1);
+ 	wstring statusbarLnColStr = pNativeSpeaker->getLocalizedStrFromID("statusbar-Ln-Col", L"Ln: $STR_REPLACE1$    Col: $STR_REPLACE2$");
+@@ -4772,13 +4821,15 @@ void Notepad_plus::dropFiles(HDROP hdrop)
  		// Determine in which view the file(s) is (are) dropped
  		POINT p{};
  		::DragQueryPoint(hdrop, &p);
@@ -2015,7 +2115,7 @@ index 9f7a9a2..03aa4f2 100644
  		//else
  			// do not change the current Notepad++ edit-view
  
-@@ -4879,38 +4924,14 @@ void Notepad_plus::showView(int whichOne)
+@@ -4879,38 +4930,14 @@ void Notepad_plus::showView(int whichOne)
  	if (viewVisible(whichOne))	//no use making visible view visible
  		return;
  
@@ -2058,7 +2158,7 @@ index 9f7a9a2..03aa4f2 100644
  }
  
  void Notepad_plus::hideCurrentView()
-@@ -4920,39 +4941,44 @@ void Notepad_plus::hideCurrentView()
+@@ -4920,39 +4947,44 @@ void Notepad_plus::hideCurrentView()
  
  void Notepad_plus::hideView(int whichOne)
  {
@@ -2124,7 +2224,7 @@ index 9f7a9a2..03aa4f2 100644
  }
  
  bool Notepad_plus::loadStyles()
-@@ -4965,9 +4991,9 @@ bool Notepad_plus::canHideView(int whichOne)
+@@ -4965,9 +4997,9 @@ bool Notepad_plus::canHideView(int whichOne)
  {
  	if (!viewVisible(whichOne))
  		return false;	//cannot hide hidden view
@@ -2136,7 +2236,7 @@ index 9f7a9a2..03aa4f2 100644
  	Buffer * buf = MainFileManager.getBufferByID(tabToCheck->getBufferByIndex(0));
  	bool canHide = ((tabToCheck->nbItem() == 1) && !buf->isDirty() && buf->isUntitled());
  	return canHide;
-@@ -4975,9 +5001,9 @@ bool Notepad_plus::canHideView(int whichOne)
+@@ -4975,9 +5007,9 @@ bool Notepad_plus::canHideView(int whichOne)
  
  bool Notepad_plus::isEmpty()
  {
@@ -2148,7 +2248,7 @@ index 9f7a9a2..03aa4f2 100644
  	
  	Buffer * buf = MainFileManager.getBufferByID(tabToCheck->getBufferByIndex(0));
  	bool isEmpty = ((tabToCheck->nbItem() == 1) && !buf->isDirty() && buf->isUntitled());
-@@ -4986,8 +5012,8 @@ bool Notepad_plus::isEmpty()
+@@ -4986,8 +5018,8 @@ bool Notepad_plus::isEmpty()
  
  void Notepad_plus::loadBufferIntoView(BufferID id, int whichOne, bool dontClose)
  {
@@ -2159,7 +2259,7 @@ index 9f7a9a2..03aa4f2 100644
  
  	//check if buffer exists
  	int index = tabToOpen->getIndexByBuffer(id);
-@@ -5025,8 +5051,8 @@ void Notepad_plus::loadBufferIntoView(BufferID id, int whichOne, bool dontClose)
+@@ -5025,8 +5057,8 @@ void Notepad_plus::loadBufferIntoView(BufferID id, int whichOne, bool dontClose)
  
  bool Notepad_plus::removeBufferFromView(BufferID id, int whichOne)
  {
@@ -2170,7 +2270,7 @@ index 9f7a9a2..03aa4f2 100644
  
  	//check if buffer exists
  	int index = tabToClose->getIndexByBuffer(id);
-@@ -5109,16 +5135,18 @@ int Notepad_plus::switchEditViewTo(int gid)
+@@ -5109,16 +5141,18 @@ int Notepad_plus::switchEditViewTo(int gid)
  		return gid;
  	}
  
@@ -2193,7 +2293,7 @@ index 9f7a9a2..03aa4f2 100644
  
  	_pEditView->beSwitched();
      _pEditView->grabFocus();	//set the focus
-@@ -5145,27 +5173,15 @@ void Notepad_plus::dockUserDlg()
+@@ -5145,27 +5179,15 @@ void Notepad_plus::dockUserDlg()
          _pMainSplitter = new SplitterContainer;
  		_pMainSplitter->init(_pPublicInterface->getHinst(), _pPublicInterface->getHSelf());
  
@@ -2224,7 +2324,7 @@ index 9f7a9a2..03aa4f2 100644
  }
  
  void Notepad_plus::undockUserDlg()
-@@ -5173,14 +5189,8 @@ void Notepad_plus::undockUserDlg()
+@@ -5173,14 +5195,8 @@ void Notepad_plus::undockUserDlg()
      // a cause de surchargement de "display"
      ::ShowWindow(_pMainSplitter->getHSelf(), SW_HIDE);
  
@@ -2240,12 +2340,12 @@ index 9f7a9a2..03aa4f2 100644
      (ScintillaEditView::getUserDefineDlg())->display();
  }
  
-@@ -5241,16 +5251,25 @@ void Notepad_plus::docOpenInNewInstance(FileTransferMode mode, int x, int y)
+@@ -5241,29 +5257,39 @@ void Notepad_plus::docOpenInNewInstance(FileTransferMode mode, int x, int y)
  	}
  }
  
 -void Notepad_plus::docGotoAnotherEditView(FileTransferMode mode)
-+void Notepad_plus::docGotoAnotherEditView(FileTransferMode mode, int kexViewToGo)
++void Notepad_plus::docGotoAnotherEditView(FileTransferMode mode, int kexViewToGo, BufferID kexBuffer)
  {
 +	// KEX: the target can be any of the four views; -1 keeps the upstream meaning (the other view)
 +	int viewToGo = (kexViewToGo >= 0 && kexViewToGo < NB_VIEWS) ? kexViewToGo : otherView();
@@ -2269,8 +2369,12 @@ index 9f7a9a2..03aa4f2 100644
  		}
  	}
  
-@@ -5259,11 +5278,10 @@ void Notepad_plus::docGotoAnotherEditView(FileTransferMode mode)
- 	BufferID current = _pEditView->getCurrentBufferID();
+ 	//First put the doc in the other view if not present (if it is, activate it).
+ 	//Then if needed close in the original tab
+-	BufferID current = _pEditView->getCurrentBufferID();
++	// KEX: a tab dragged away without being switched to: its view keeps showing what it showed
++	const bool kexBackground = kexBuffer != BUFFER_INVALID && kexBuffer != _pEditView->getCurrentBufferID() && _pDocTab->getIndexByBuffer(kexBuffer) != -1;
++	BufferID current = kexBackground ? kexBuffer : _pEditView->getCurrentBufferID();
  	Buffer* buf = MainFileManager.getBufferByID(current);
  
 -	int viewToGo = otherView();
@@ -2283,7 +2387,7 @@ index 9f7a9a2..03aa4f2 100644
  	}
  	else	//open the document, also copying the position
  	{
-@@ -5273,22 +5291,21 @@ void Notepad_plus::docGotoAnotherEditView(FileTransferMode mode)
+@@ -5273,22 +5299,22 @@ void Notepad_plus::docGotoAnotherEditView(FileTransferMode mode)
  		//		non-edit view becomes edit view as document from edit view is sent to non edit view
  		//		restoreCurrentPos is called on non-edit view, which will restore the position of
  		//		active document/tab on non-edit view  (whatever position we set in below if condition)
@@ -2296,9 +2400,11 @@ index 9f7a9a2..03aa4f2 100644
  
  		loadBufferIntoView(current, viewToGo);
  		
- 		_pEditView->saveCurrentPos();	//allow copying of position
+-		_pEditView->saveCurrentPos();	//allow copying of position
 -		buf->setPosition(buf->getPosition(_pEditView), _pNonEditView);
 -		_pNonEditView->restoreCurrentPosPreStep();	//set position
++		if (!kexBackground) // KEX: a tab in the background keeps the position it had when it was left
++			_pEditView->saveCurrentPos();	//allow copying of position
 +		buf->setPosition(buf->getPosition(_pEditView), pViewToGo);
 +		pViewToGo->restoreCurrentPosPreStep();	//set position
  		activateBuffer(current, viewToGo);
@@ -2311,7 +2417,16 @@ index 9f7a9a2..03aa4f2 100644
  	{
  		showView(viewToGo);
  	}
-@@ -5343,28 +5360,14 @@ bool Notepad_plus::activateBuffer(BufferID id, int whichOne, bool forceApplyHili
+@@ -5301,7 +5327,7 @@ void Notepad_plus::docGotoAnotherEditView(FileTransferMode mode)
+ 		monitoringWasOn = buf->isMonitoringOn();
+ 
+ 		//just close the activate document, since thats the one we moved (no search)
+-		doClose(_pEditView->getCurrentBufferID(), currentView());
++		doClose(current, currentView()); // KEX: the document moved, active or not
+ 	} // else it was cone, so leave it
+ 
+ 	//Activate the other view since thats where the document went
+@@ -5343,28 +5369,14 @@ bool Notepad_plus::activateBuffer(BufferID id, int whichOne, bool forceApplyHili
  		pBuf->setNeedReload(false);
  	}
  
@@ -2345,7 +2460,7 @@ index 9f7a9a2..03aa4f2 100644
  
  	if (reload)
  	{
-@@ -5383,16 +5386,8 @@ void Notepad_plus::performPostReload(int whichOne)
+@@ -5383,16 +5395,8 @@ void Notepad_plus::performPostReload(int whichOne)
  	bool toEnd = (nppGUI._fileAutoDetection & cdGo2end) ? true : false;
  	if (!toEnd)
  		return;
@@ -2364,7 +2479,7 @@ index 9f7a9a2..03aa4f2 100644
  }
  
  void Notepad_plus::bookmarkNext(bool forwardScan)
-@@ -5524,36 +5519,31 @@ void Notepad_plus::checkUnicodeMenuItems() const
+@@ -5524,36 +5528,31 @@ void Notepad_plus::checkUnicodeMenuItems() const
  
  void Notepad_plus::showAutoComp()
  {
@@ -2406,7 +2521,7 @@ index 9f7a9a2..03aa4f2 100644
  	if (isNext)
  		autoC->callTipClick(2);
  	else
-@@ -6006,12 +5996,16 @@ void Notepad_plus::syncZoom()
+@@ -6006,12 +6005,16 @@ void Notepad_plus::syncZoom()
  	const NppParameters& nppParam = NppParameters::getInstance();
  	const ScintillaViewParams& svp = nppParam.getSVP();
  	if (!svp._zoomSync) return;
@@ -2426,7 +2541,7 @@ index 9f7a9a2..03aa4f2 100644
  	_isSyncingZoom = false;
  }
  
-@@ -6067,9 +6061,14 @@ bool Notepad_plus::switchToFile(BufferID id)
+@@ -6067,9 +6070,14 @@ bool Notepad_plus::switchToFile(BufferID id)
  	{
  		iView = currentView();
  	}
@@ -2443,7 +2558,7 @@ index 9f7a9a2..03aa4f2 100644
  	}
  
  	if (i != -1)
-@@ -6105,6 +6104,20 @@ void Notepad_plus::getTaskListInfo(TaskListInfo *tli)
+@@ -6105,6 +6113,20 @@ void Notepad_plus::getTaskListInfo(TaskListInfo *tli)
  		int status = b->isMonitoringOn()?tb_monitored:(b->isReadOnly()?tb_ro:(b->isDirty()?tb_unsaved:tb_saved));
  		tli->_tlfsLst.push_back(TaskLstFnStatus(otherView(), i, b->getFullPathName(), status, (void *)bufID, b->getDocColorId()));
  	}
@@ -2464,7 +2579,7 @@ index 9f7a9a2..03aa4f2 100644
  }
  
  
-@@ -6493,7 +6506,13 @@ void Notepad_plus::distractionFreeToggle()
+@@ -6493,7 +6515,13 @@ void Notepad_plus::distractionFreeToggle()
  		// restore another view if 2 views mode was on
  		if (_beforeSpecialView._was2ViewModeOn)
  		{
@@ -2479,7 +2594,7 @@ index 9f7a9a2..03aa4f2 100644
  			_beforeSpecialView._was2ViewModeOn = false;
  		}
  
-@@ -6515,16 +6534,19 @@ void Notepad_plus::distractionFreeToggle()
+@@ -6515,16 +6543,19 @@ void Notepad_plus::distractionFreeToggle()
  	else // enable it
  	{
  		// check if 2 views mode is on
@@ -2505,7 +2620,7 @@ index 9f7a9a2..03aa4f2 100644
  
  		// check if any dockable panel is visible
  		const std::vector<DockingCont*>& container = _dockingManager.getContainerInfo();
-@@ -6655,24 +6677,42 @@ void Notepad_plus::getCurrentOpenedFiles(Session & session, bool includeUntitled
+@@ -6655,24 +6686,42 @@ void Notepad_plus::getCurrentOpenedFiles(Session & session, bool includeUntitled
  {
  	_mainEditView.saveCurrentPos();	//save position so itll be correct in the session
  	_subEditView.saveCurrentPos();	//both views
@@ -2552,7 +2667,7 @@ index 9f7a9a2..03aa4f2 100644
  
  			Buffer * buf = MainFileManager.getBufferByID(bufID);
  
-@@ -6860,7 +6900,17 @@ void Notepad_plus::prepareBufferChangedDialog(Buffer * buffer)
+@@ -6860,7 +6909,17 @@ void Notepad_plus::prepareBufferChangedDialog(Buffer * buffer)
  	int index = _pDocTab->getIndexByBuffer(buffer->getID());
  	int iView = currentView();
  	if (index == -1)
@@ -2570,7 +2685,7 @@ index 9f7a9a2..03aa4f2 100644
  	activateBuffer(buffer->getID(), iView);	//activate the buffer in the first view possible
  
  	// prevent flickering issue by "manually" clicking and activating the _pEditView
-@@ -6887,6 +6937,13 @@ void Notepad_plus::notifyBufferChanged(Buffer * buffer, int mask)
+@@ -6887,6 +6946,13 @@ void Notepad_plus::notifyBufferChanged(Buffer * buffer, int mask)
  
  	bool mainActive = (_mainEditView.getCurrentBuffer() == buffer);
  	bool subActive = (_subEditView.getCurrentBuffer() == buffer);
@@ -2584,7 +2699,7 @@ index 9f7a9a2..03aa4f2 100644
  
  	//Only event that applies to non-active Buffers
  	if (mask & BufferChangeStatus)
-@@ -6941,9 +6998,9 @@ void Notepad_plus::notifyBufferChanged(Buffer * buffer, int mask)
+@@ -6941,9 +7007,9 @@ void Notepad_plus::notifyBufferChanged(Buffer * buffer, int mask)
  				buffer->setUnsync(false);
  
  				doReload(buffer->getID(), false);
@@ -2596,7 +2711,7 @@ index 9f7a9a2..03aa4f2 100644
  				}
  
  				break;
-@@ -6969,6 +7026,15 @@ void Notepad_plus::notifyBufferChanged(Buffer * buffer, int mask)
+@@ -6969,6 +7035,15 @@ void Notepad_plus::notifyBufferChanged(Buffer * buffer, int mask)
  					_subEditView.setPositionRestoreNeeded(false);
  					_subEditView.execute(SCI_DOCUMENTEND);
  				}
@@ -2612,7 +2727,7 @@ index 9f7a9a2..03aa4f2 100644
  
  				break;
  			}
-@@ -6994,7 +7060,11 @@ void Notepad_plus::notifyBufferChanged(Buffer * buffer, int mask)
+@@ -6994,7 +7069,11 @@ void Notepad_plus::notifyBufferChanged(Buffer * buffer, int mask)
  					{
  						//close in both views, doing current view last since that has to remain opened
  						bool isSnapshotMode = nppGUI.isSnapshotMode();
@@ -2625,7 +2740,7 @@ index 9f7a9a2..03aa4f2 100644
  						doClose(buffer->getID(), currentView(), isSnapshotMode);
  						return;
  					}
-@@ -7032,17 +7102,15 @@ void Notepad_plus::notifyBufferChanged(Buffer * buffer, int mask)
+@@ -7032,17 +7111,15 @@ void Notepad_plus::notifyBufferChanged(Buffer * buffer, int mask)
  	if (_pDocumentListPanel)
  		_pDocumentListPanel->setItemIconStatus(buffer);
  
@@ -2648,7 +2763,7 @@ index 9f7a9a2..03aa4f2 100644
  	if (mask & (BufferChangeDirty|BufferChangeFilename))
  	{
  		if (mask & BufferChangeFilename)
-@@ -7059,10 +7127,11 @@ void Notepad_plus::notifyBufferChanged(Buffer * buffer, int mask)
+@@ -7059,10 +7136,11 @@ void Notepad_plus::notifyBufferChanged(Buffer * buffer, int mask)
  	{
  		checkLangsMenu(-1);	//let Notepad++ do search for the item
  		setLangStatus(buffer->getLangType());
@@ -2664,7 +2779,7 @@ index 9f7a9a2..03aa4f2 100644
  
  		if (_pFuncList && (!_pFuncList->isClosed()) && _pFuncList->isVisible())
  			_pFuncList->reload(); // sync FL with the current buffer lang
-@@ -7097,15 +7166,10 @@ void Notepad_plus::notifyBufferActivated(BufferID bufid, int view)
+@@ -7097,15 +7175,10 @@ void Notepad_plus::notifyBufferActivated(BufferID bufid, int view)
  	Buffer * buf = MainFileManager.getBufferByID(bufid);
  	buf->increaseRecentTag();
  
@@ -2683,7 +2798,7 @@ index 9f7a9a2..03aa4f2 100644
  	}
  
  	if (view != currentView())
-@@ -7484,7 +7548,7 @@ Style * Notepad_plus::getStyleFromName(const wchar_t *styleName)
+@@ -7488,7 +7561,7 @@ Style * Notepad_plus::getStyleFromName(const wchar_t *styleName)
  
  bool Notepad_plus::noOpenedDoc() const
  {
@@ -2692,7 +2807,7 @@ index 9f7a9a2..03aa4f2 100644
  		return false;
  	if (_pDocTab->nbItem() == 1)
  	{
-@@ -8791,6 +8855,13 @@ void Notepad_plus::refreshDarkMode(bool resetStyle)
+@@ -8795,6 +8868,13 @@ void Notepad_plus::refreshDarkMode(bool resetStyle)
  
  		::SendMessage(_subEditView.getHSelf(), NPPM_INTERNAL_REFRESHDARKMODE, 0, 0);
  		::SendMessage(_mainEditView.getHSelf(), NPPM_INTERNAL_REFRESHDARKMODE, 0, 0);
@@ -2706,7 +2821,7 @@ index 9f7a9a2..03aa4f2 100644
  
  		::SendMessage(_mainDocTab.getHSelf(), NPPM_INTERNAL_REFRESHDARKMODE, 0, 0);
  		::SendMessage(_subDocTab.getHSelf(), NPPM_INTERNAL_REFRESHDARKMODE, 0, 0);
-@@ -9438,6 +9509,11 @@ void Notepad_plus::clearChangesHistory(int iView)
+@@ -9442,6 +9522,11 @@ void Notepad_plus::clearChangesHistory(int iView)
  		pViewToChange = &_subEditView;
  		pAnotherView = &_mainEditView;
  	}
@@ -2718,7 +2833,7 @@ index 9f7a9a2..03aa4f2 100644
  
  	Sci_Position pos = static_cast<Sci_Position>(::SendMessage(pViewToChange->getHSelf(), SCI_GETCURRENTPOS, 0, 0));
  	int chFlags = static_cast<int>(::SendMessage(pViewToChange->getHSelf(), SCI_GETCHANGEHISTORY, 0, 0));
-@@ -9449,6 +9525,11 @@ void Notepad_plus::clearChangesHistory(int iView)
+@@ -9453,6 +9538,11 @@ void Notepad_plus::clearChangesHistory(int iView)
  
  	checkUndoState();
  	pAnotherView->redraw(); // Prevent cloned document visual glitch on another view
@@ -2730,7 +2845,7 @@ index 9f7a9a2..03aa4f2 100644
  }
  
  // Based on https://github.com/notepad-plus-plus/notepad-plus-plus/issues/12248#issuecomment-1258561261.
-@@ -9637,7 +9718,7 @@ void Notepad_plus::changeReadOnlyUserModeForAllOpenedTabs(const bool ro)
+@@ -9641,7 +9731,7 @@ void Notepad_plus::changeReadOnlyUserModeForAllOpenedTabs(const bool ro)
  		return; // safety for FullReadOnlySavingForbidden mode, refuse to cease the R/O state
  
  	// make R/O changes in both views
@@ -2740,7 +2855,7 @@ index 9f7a9a2..03aa4f2 100644
  	{
  		for (size_t i = 0; i < pTabView->nbItem(); ++i)
 diff --git a/PowerEditor/src/Notepad_plus.h b/PowerEditor/src/Notepad_plus.h
-index bb680fd..379b31b 100644
+index bb680fd..dbac684 100644
 --- a/PowerEditor/src/Notepad_plus.h
 +++ b/PowerEditor/src/Notepad_plus.h
 @@ -79,6 +79,14 @@ extern std::atomic<bool> g_bNppExitFlag;
@@ -2799,7 +2914,7 @@ index bb680fd..379b31b 100644
  
      ContextMenu _tabPopupMenu;
  	ContextMenu _tabPopupDropMenu;
-@@ -478,25 +496,70 @@ private:
+@@ -478,25 +496,71 @@ private:
  		return _activeView;
  	}
  
@@ -2836,7 +2951,8 @@ index bb680fd..379b31b 100644
 +	int kexLegacyViewOf(int whichOne) const { return whichOne == VIEW_3 ? MAIN_VIEW : (whichOne == VIEW_4 ? SUB_VIEW : whichOne); }
 +	LRESULT kexProcessMessage(UINT message, WPARAM wParam, LPARAM lParam);
 +	int kexSaveDesktopCopy(const wchar_t* folder);
-+	int kexLoadDesktopCopy(const wchar_t* folder);
++	int kexLoadDesktopCopy(const wchar_t* folder, bool kexKeepUnsaved = false);
++	void kexSetStatusWidths(UINT dpi); // the length and position parts, wider with the word counts
 +	// tear-out
 +	HWND _kexViewWindow[NB_VIEWS] = {};
 +	UCHAR _kexDistractionFreeHiddenViews = 0;
@@ -2850,9 +2966,9 @@ index bb680fd..379b31b 100644
 +	bool kexTearOutDoc(FileTransferMode mode, const POINT* where);
 +	void kexDestroyTornOutWindows();
 +	struct KexSnapTarget { int view = -1; RECT preview{}; };
-+	KexSnapTarget kexSnapTargetAt(POINT screenPoint, bool clone);
++	KexSnapTarget kexSnapTargetAt(POINT screenPoint, bool clone, int source = -1); // source: the dragged tab's view (-1: the current one)
 +	RECT kexPredictViewRect(int whichOne, unsigned dockedViews, const RECT& area);
-+	bool kexSnapDrop(POINT screenPoint, bool clone);
++	bool kexSnapDrop(POINT screenPoint, bool clone, int source = -1, BufferID buffer = BUFFER_INVALID);
 +	void kexOnTabDrag(int state, HWND tabBar);
 +	int _kexLastDockedView = MAIN_VIEW;
 +	static LRESULT CALLBACK kexViewWindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam);
@@ -2870,7 +2986,7 @@ index bb680fd..379b31b 100644
  	}
  
 -	void docGotoAnotherEditView(FileTransferMode mode);	//TransferMode
-+	void docGotoAnotherEditView(FileTransferMode mode, int kexViewToGo = -1);	//TransferMode; KEX: optional target view
++	void docGotoAnotherEditView(FileTransferMode mode, int kexViewToGo = -1, BufferID kexBuffer = BUFFER_INVALID);	//TransferMode; KEX: optional target view and document (a tab of the current view that need not be its active one)
  	void docOpenInNewInstance(FileTransferMode mode, int x = 0, int y = 0);
  
  	void loadBufferIntoView(BufferID id, int whichOne, bool dontClose = false);		//Doesn't _activate_ the buffer
@@ -2934,7 +3050,7 @@ index 928e949..97b57c1 100644
  		return _hIconAbsent;
  	}
 diff --git a/PowerEditor/src/NppBigSwitch.cpp b/PowerEditor/src/NppBigSwitch.cpp
-index b82610a..fdbd313 100644
+index e7c2fce..fb577a8 100644
 --- a/PowerEditor/src/NppBigSwitch.cpp
 +++ b/PowerEditor/src/NppBigSwitch.cpp
 @@ -85,12 +85,14 @@ const UINT WM_TASKBARCREATED = ::RegisterWindowMessage(L"TaskbarCreated");
@@ -3218,7 +3334,7 @@ index b82610a..fdbd313 100644
  
  			if (doChangePanel) // Theme change
  			{
-@@ -3231,7 +3283,7 @@ LRESULT Notepad_plus::process(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPa
+@@ -3240,7 +3292,7 @@ LRESULT Notepad_plus::process(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPa
  
  		case WM_LBUTTONDBLCLK:
  		{
@@ -3227,7 +3343,7 @@ index b82610a..fdbd313 100644
  			::SendMessage(curTabView->getHSelf(), WM_LBUTTONDBLCLK, wParam, lParam);
  
  			return TRUE;
-@@ -3515,6 +3567,10 @@ LRESULT Notepad_plus::process(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPa
+@@ -3524,6 +3576,10 @@ LRESULT Notepad_plus::process(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPa
  			{
  				pDt = &_subDocTab;
  			}
@@ -3238,7 +3354,7 @@ index b82610a..fdbd313 100644
  
  			if (tabIndex == -1)
  			{
-@@ -3624,12 +3680,12 @@ LRESULT Notepad_plus::process(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPa
+@@ -3633,12 +3689,12 @@ LRESULT Notepad_plus::process(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPa
  
  		case NPPM_GETCURRENTVIEW:
  		{
@@ -3253,7 +3369,7 @@ index b82610a..fdbd313 100644
  			return reinterpret_cast<HWND>(lParam) == hTabToTest;
  		}
  
-@@ -3660,13 +3716,16 @@ LRESULT Notepad_plus::process(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPa
+@@ -3669,13 +3725,16 @@ LRESULT Notepad_plus::process(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPa
  		case NPPM_INTERNAL_SWITCHVIEWFROMHWND:
  		{
  			HWND handle = reinterpret_cast<HWND>(lParam);
@@ -3274,7 +3390,7 @@ index b82610a..fdbd313 100644
  			}
  			return TRUE;
  		}
-@@ -4063,7 +4122,7 @@ LRESULT Notepad_plus::process(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPa
+@@ -4072,7 +4131,7 @@ LRESULT Notepad_plus::process(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPa
  		case NPPM_INTERNAL_SETTING_TABCOMPACTLABELLEN:
  		{
  			// reflect current tab-label length setting change in both views
@@ -3283,7 +3399,17 @@ index b82610a..fdbd313 100644
  			for (auto& pTabView : tabViews)
  			{
  				for (size_t i = 0; i < pTabView->nbItem(); ++i)
-@@ -4167,6 +4226,13 @@ LRESULT Notepad_plus::process(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPa
+@@ -4147,8 +4206,7 @@ LRESULT Notepad_plus::process(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPa
+ 
+ 			changeDocumentListIconSet(false);
+ 
+-			_statusBar.setPartWidth(STATUSBAR_DOC_SIZE, DPIManagerV2::scale(220, dpi));
+-			_statusBar.setPartWidth(STATUSBAR_CUR_POS, DPIManagerV2::scale(260, dpi));
++			kexSetStatusWidths(dpi); // KEX: room for the word counts
+ 			_statusBar.setPartWidth(STATUSBAR_EOF_FORMAT, DPIManagerV2::scale(110, dpi));
+ 			_statusBar.setPartWidth(STATUSBAR_UNICODE_TYPE, DPIManagerV2::scale(120, dpi));
+ 			_statusBar.setPartWidth(STATUSBAR_TYPING_MODE, DPIManagerV2::scale(45, dpi));
+@@ -4176,6 +4234,13 @@ LRESULT Notepad_plus::process(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPa
  
  					if (_pNonEditView->getCurrentBuffer()->allowClickableLink())
  						addHotSpot(_pNonEditView);
@@ -3297,7 +3423,7 @@ index b82610a..fdbd313 100644
  				}
  				else
  				{
-@@ -4653,11 +4719,11 @@ LRESULT Notepad_plus::process(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPa
+@@ -4662,11 +4727,11 @@ LRESULT Notepad_plus::process(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPa
  			Document oldDoc = _invisibleEditView.execute(SCI_GETDOCPOINTER);
  			Buffer* oldBuf = _invisibleEditView.getCurrentBuffer();
  
@@ -4197,7 +4323,7 @@ index ec1b573..081c204 100644
  		if (!isEmptyNpp && (nppGUI._multiInstSetting == multiInstOnSession || nppGUI._multiInstSetting == multiInst))
  		{
 diff --git a/PowerEditor/src/NppNotification.cpp b/PowerEditor/src/NppNotification.cpp
-index 7b4cc9a..2d5b29e 100644
+index cfbcfd0..d77f1a1 100644
 --- a/PowerEditor/src/NppNotification.cpp
 +++ b/PowerEditor/src/NppNotification.cpp
 @@ -34,14 +34,19 @@ BOOL Notepad_plus::notify(SCNotification *notification)
@@ -4221,7 +4347,7 @@ index 7b4cc9a..2d5b29e 100644
  	TBHDR * tabNotification = (TBHDR*) notification;
  	switch (notification->nmhdr.code)
  	{
-@@ -101,6 +106,10 @@ BOOL Notepad_plus::notify(SCNotification *notification)
+@@ -105,6 +110,10 @@ BOOL Notepad_plus::notify(SCNotification *notification)
  			{
  				buf = _subEditView.getCurrentBuffer();
  			}
@@ -4232,7 +4358,7 @@ index 7b4cc9a..2d5b29e 100644
  			else
  			{
  				//Done by invisibleEditView?
-@@ -147,10 +156,7 @@ BOOL Notepad_plus::notify(SCNotification *notification)
+@@ -151,10 +160,7 @@ BOOL Notepad_plus::notify(SCNotification *notification)
  		{
  			if (!notifyView) return FALSE;
  
@@ -4244,7 +4370,7 @@ index 7b4cc9a..2d5b29e 100644
  
  			intptr_t lineClick = _pEditView->execute(SCI_LINEFROMPOSITION, notification->position);
  
-@@ -160,9 +166,7 @@ BOOL Notepad_plus::notify(SCNotification *notification)
+@@ -164,9 +170,7 @@ BOOL Notepad_plus::notify(SCNotification *notification)
  				if (_pDocMap)
  					_pDocMap->fold(lineClick, _pEditView->isFolded(lineClick));
  
@@ -4255,7 +4381,7 @@ index 7b4cc9a..2d5b29e 100644
  			}
  			else if ((notification->margin == ScintillaEditView::_SC_MARGE_SYMBOL) && !notification->modifiers)
  			{
-@@ -176,10 +180,7 @@ BOOL Notepad_plus::notify(SCNotification *notification)
+@@ -180,10 +184,7 @@ BOOL Notepad_plus::notify(SCNotification *notification)
  		{
  			if (!notifyView) return FALSE;
  
@@ -4267,7 +4393,7 @@ index 7b4cc9a..2d5b29e 100644
  
  			if ((notification->margin == ScintillaEditView::_SC_MARGE_SYMBOL) && !notification->modifiers)
  			{
-@@ -212,7 +213,7 @@ BOOL Notepad_plus::notify(SCNotification *notification)
+@@ -216,7 +217,7 @@ BOOL Notepad_plus::notify(SCNotification *notification)
  				Buffer* currentBuf = _pEditView->getCurrentBuffer();
  				if (currentBuf->allowAutoCompletion())
  				{
@@ -4276,7 +4402,7 @@ index 7b4cc9a..2d5b29e 100644
  					bool isColumnMode = _pEditView->execute(SCI_GETSELECTIONS) > 1; // Multi-Selection || Column mode)
  					if (nppGui._matchedPairConf.hasAnyPairsPair() && !isColumnMode)
  						autoC->insertMatchedChars(notification->ch, nppGui._matchedPairConf);
-@@ -480,8 +481,7 @@ BOOL Notepad_plus::notify(SCNotification *notification)
+@@ -484,8 +485,7 @@ BOOL Notepad_plus::notify(SCNotification *notification)
  					nppGui._disableSmartHiliteTmp = false;
  				else
  				{
@@ -4286,7 +4412,7 @@ index 7b4cc9a..2d5b29e 100644
  				}
  			}
  
-@@ -495,7 +495,7 @@ BOOL Notepad_plus::notify(SCNotification *notification)
+@@ -503,7 +503,7 @@ BOOL Notepad_plus::notify(SCNotification *notification)
  
  			if (_pFuncList && (!_pFuncList->isClosed()) && _pFuncList->isVisible())
  				_pFuncList->markEntry();
@@ -4295,7 +4421,7 @@ index 7b4cc9a..2d5b29e 100644
  			autoC->update(0);
  
  			break;
-@@ -507,17 +507,20 @@ BOOL Notepad_plus::notify(SCNotification *notification)
+@@ -515,8 +515,7 @@ BOOL Notepad_plus::notify(SCNotification *notification)
  
  			notifyView->setWhitespaceSize();
  
@@ -4303,7 +4429,9 @@ index 7b4cc9a..2d5b29e 100644
 -			_smartHighlighter.highlightView(notifyView, unfocusView);
 +			kexSmartHighlight(notifyView); // KEX
  
- 			if (!_isSyncingZoom)
+ 			if (NppParameters::getInstance().getFindHistory()._findDlgHighlightMatches && _findReplaceDlg.isCreated() && _findReplaceDlg.isVisible())
+ 				_findReplaceDlg.updateMatchHighlighting();
+@@ -525,10 +524,14 @@ BOOL Notepad_plus::notify(SCNotification *notification)
  			{
  				_isSyncingZoom = true;
  				const ScintillaViewParams& svp = NppParameters::getInstance().getSVP();
@@ -4320,7 +4448,7 @@ index 7b4cc9a..2d5b29e 100644
  				}
  				_isSyncingZoom = false;
  			}
-@@ -588,6 +591,15 @@ BOOL Notepad_plus::notify(SCNotification *notification)
+@@ -599,6 +602,15 @@ BOOL Notepad_plus::notify(SCNotification *notification)
  				_subEditView.setWrapRestoreNeeded(false);
  			}
  
@@ -4336,7 +4464,7 @@ index 7b4cc9a..2d5b29e 100644
  			notifyView->updateLineNumberWidth();
  
  			if (_syncInfo.doSync())
-@@ -619,7 +631,7 @@ BOOL Notepad_plus::notify(SCNotification *notification)
+@@ -630,7 +642,7 @@ BOOL Notepad_plus::notify(SCNotification *notification)
  		{
  			if (!notifyView) return FALSE;
  
@@ -4345,7 +4473,7 @@ index 7b4cc9a..2d5b29e 100644
  			autoC->callTipClick(notification->position);
  			break;
  		}
-@@ -656,7 +668,7 @@ BOOL Notepad_plus::notify(SCNotification *notification)
+@@ -667,7 +679,7 @@ BOOL Notepad_plus::notify(SCNotification *notification)
  
  		case SCN_FOLDINGSTATECHANGED: // Notification not part of Scintilla, but Notepad++ added
  		{
@@ -4354,7 +4482,7 @@ index 7b4cc9a..2d5b29e 100644
  			{
  				size_t lineClicked = notification->line;
  
-@@ -689,7 +701,7 @@ BOOL Notepad_plus::notify(SCNotification *notification)
+@@ -700,7 +712,7 @@ BOOL Notepad_plus::notify(SCNotification *notification)
  			if (doPeekOnTab)
  			{
  				TBHDR *tbHdr = reinterpret_cast<TBHDR *>(notification);
@@ -4363,7 +4491,7 @@ index 7b4cc9a..2d5b29e 100644
  
  				if (pTabDocView)
  				{
-@@ -706,7 +718,7 @@ BOOL Notepad_plus::notify(SCNotification *notification)
+@@ -717,7 +729,7 @@ BOOL Notepad_plus::notify(SCNotification *notification)
  					p.y = rect.bottom;
  					::ClientToScreen(pTabDocView->getHSelf(), &p);
  
@@ -4372,7 +4500,7 @@ index 7b4cc9a..2d5b29e 100644
  					{
  						_documentPeeker.doDialog(p, pBuf, *(const_cast<ScintillaEditView*>(pTabDocView->getScintillaEditView())));
  					}
-@@ -720,7 +732,7 @@ BOOL Notepad_plus::notify(SCNotification *notification)
+@@ -731,7 +743,7 @@ BOOL Notepad_plus::notify(SCNotification *notification)
  			if (doPeekOnMap && _pDocMap && (!_pDocMap->isClosed()) && _pDocMap->isVisible())
  			{
  				TBHDR *tbHdr = reinterpret_cast<TBHDR *>(notification);
@@ -4381,7 +4509,7 @@ index 7b4cc9a..2d5b29e 100644
  				if (pTabDocView)
  				{
  					BufferID id = pTabDocView->getBufferByIndex(tbHdr->_tabOrigin);
-@@ -729,7 +741,7 @@ BOOL Notepad_plus::notify(SCNotification *notification)
+@@ -740,7 +752,7 @@ BOOL Notepad_plus::notify(SCNotification *notification)
  					const Buffer* currentBufMain = _mainEditView.getCurrentBuffer();
  					const Buffer* currentBufSub = _subEditView.getCurrentBuffer();
  
@@ -4390,15 +4518,24 @@ index 7b4cc9a..2d5b29e 100644
  					{
  						_pDocMap->showInMapTemporarily(pBuf, notifyView);
  						_pDocMap->setSyntaxHiliting();
-@@ -776,9 +788,17 @@ BOOL Notepad_plus::notify(SCNotification *notification)
+@@ -787,9 +799,26 @@ BOOL Notepad_plus::notify(SCNotification *notification)
  			{
  				POINT p = sender->getDraggingPoint();
  
-+				// KEX: tab snapping (Settings > KEX Tabs) replaces the drop menu
-+				if (kexsuite::tabSnapOn() && kexSnapDrop(p, isInCtrlStat))
++				// KEX: tab snapping (Settings > KEX Tabs) replaces the drop menu. A tab dragged without being
++				// switched to goes on its own, and its view keeps showing what it showed.
++				const int kexSource = kexViewOfControl(sender->getHSelf());
++				BufferID kexDragged = sender->kexDragDeferred() ? static_cast<BufferID>(sender->kexDragBuffer()) : BUFFER_INVALID;
++				if (kexsuite::tabSnapOn() && kexSnapDrop(p, isInCtrlStat, kexSource, kexDragged))
 +				{
 +					sender->resetDraggingPoint();
 +					return TRUE;
++				}
++				// everywhere else the dropped tab is the active one, as when the press switched to it
++				if (kexDragged != BUFFER_INVALID && kexSource != -1)
++				{
++					switchEditViewTo(kexSource);
++					activateBuffer(kexDragged, kexSource);
 +				}
 +
  				//It's the coordinate of screen, so we can call
@@ -4409,7 +4546,7 @@ index 7b4cc9a..2d5b29e 100644
  				if (hWin == _pEditView->getHSelf()) // In the same view group
  				{
  					if (!_tabPopupDropMenu.isCreated())
-@@ -788,26 +808,39 @@ BOOL Notepad_plus::notify(SCNotification *notification)
+@@ -799,26 +828,39 @@ BOOL Notepad_plus::notify(SCNotification *notification)
  						vector<MenuItemUnit> itemUnitArray;
  						itemUnitArray.push_back(MenuItemUnit(IDM_VIEW_GOTO_ANOTHER_VIEW, goToView));
  						itemUnitArray.push_back(MenuItemUnit(IDM_VIEW_CLONE_TO_ANOTHER_VIEW, cloneToView));
@@ -4453,7 +4590,7 @@ index 7b4cc9a..2d5b29e 100644
  					wstring quotFileName = L"\"";
  					quotFileName += _pEditView->getCurrentBuffer()->getFullPathName();
  					quotFileName += L"\"";
-@@ -825,7 +858,7 @@ BOOL Notepad_plus::notify(SCNotification *notification)
+@@ -836,7 +878,7 @@ BOOL Notepad_plus::notify(SCNotification *notification)
  						int index = _pDocTab->getCurrentTabIndex();
  						BufferID bufferToClose = notifyDocTab->getBufferByIndex(index);
  						Buffer * buf = MainFileManager.getBufferByID(bufferToClose);
@@ -4462,7 +4599,7 @@ index 7b4cc9a..2d5b29e 100644
  						if (buf->isDirty())
  						{
  							_nativeLangSpeaker.messageBox("CannotMoveDoc",
-@@ -862,7 +895,7 @@ BOOL Notepad_plus::notify(SCNotification *notification)
+@@ -873,7 +915,7 @@ BOOL Notepad_plus::notify(SCNotification *notification)
  			int index = tabNotification->_tabOrigin;
  			BufferID bufferToClose = notifyDocTab->getBufferByIndex(index);
  			Buffer * buf = MainFileManager.getBufferByID(bufferToClose);
@@ -4471,7 +4608,7 @@ index 7b4cc9a..2d5b29e 100644
  			if (buf->isDirty())
  			{
  				activateBuffer(bufferToClose, iView);
-@@ -900,6 +933,13 @@ BOOL Notepad_plus::notify(SCNotification *notification)
+@@ -911,6 +953,13 @@ BOOL Notepad_plus::notify(SCNotification *notification)
  				else
  					_subDocTab.tabToEnd(index);
  			}
@@ -4485,7 +4622,7 @@ index 7b4cc9a..2d5b29e 100644
  			else
  				return FALSE;
  
-@@ -919,6 +959,10 @@ BOOL Notepad_plus::notify(SCNotification *notification)
+@@ -930,6 +979,10 @@ BOOL Notepad_plus::notify(SCNotification *notification)
  			{
  				iView = SUB_VIEW;
  			}
@@ -4496,7 +4633,7 @@ index 7b4cc9a..2d5b29e 100644
  			else
  				break;
  
-@@ -977,6 +1021,15 @@ BOOL Notepad_plus::notify(SCNotification *notification)
+@@ -988,6 +1041,15 @@ BOOL Notepad_plus::notify(SCNotification *notification)
  				// Switch off
  				switchEditViewTo(SUB_VIEW);
  			}
@@ -4512,7 +4649,7 @@ index 7b4cc9a..2d5b29e 100644
  
  			break;
  		}
-@@ -1038,6 +1091,10 @@ BOOL Notepad_plus::notify(SCNotification *notification)
+@@ -1049,6 +1111,10 @@ BOOL Notepad_plus::notify(SCNotification *notification)
  			{
  				switchEditViewTo(SUB_VIEW);
  			}
@@ -4523,7 +4660,7 @@ index 7b4cc9a..2d5b29e 100644
  			else if (notification->nmhdr.hwndFrom == _statusBar.getHSelf())  // From Status Bar
  			{
  				LPNMMOUSE lpnm = (LPNMMOUSE)notification;
-@@ -1144,6 +1201,15 @@ BOOL Notepad_plus::notify(SCNotification *notification)
+@@ -1155,6 +1221,15 @@ BOOL Notepad_plus::notify(SCNotification *notification)
  					itemUnitArray.push_back(MenuItemUnit(IDM_VIEW_CLONE_TO_ANOTHER_VIEW, L"Clone to Other View", L"Move Document"));
  					itemUnitArray.push_back(MenuItemUnit(IDM_VIEW_GOTO_NEW_INSTANCE, L"Move to New Instance", L"Move Document"));
  					itemUnitArray.push_back(MenuItemUnit(IDM_VIEW_LOAD_IN_NEW_INSTANCE, L"Open in New Instance", L"Move Document"));
@@ -4539,7 +4676,7 @@ index 7b4cc9a..2d5b29e 100644
  					itemUnitArray.push_back(MenuItemUnit(IDM_VIEW_TAB_COLOUR_1, L"Apply Color 1", L"Apply Color to Tab"));
  					itemUnitArray.push_back(MenuItemUnit(IDM_VIEW_TAB_COLOUR_2, L"Apply Color 2", L"Apply Color to Tab"));
  					itemUnitArray.push_back(MenuItemUnit(IDM_VIEW_TAB_COLOUR_3, L"Apply Color 3", L"Apply Color to Tab"));
-@@ -1280,10 +1346,15 @@ BOOL Notepad_plus::notify(SCNotification *notification)
+@@ -1291,10 +1366,15 @@ BOOL Notepad_plus::notify(SCNotification *notification)
  				else
  				{
  					BufferID idd = BUFFER_INVALID;
@@ -4556,7 +4693,7 @@ index 7b4cc9a..2d5b29e 100644
  						return FALSE;
  
 diff --git a/PowerEditor/src/Parameters.cpp b/PowerEditor/src/Parameters.cpp
-index 4ca4eae..6943271 100644
+index bf3cb2d..d7787cf 100644
 --- a/PowerEditor/src/Parameters.cpp
 +++ b/PowerEditor/src/Parameters.cpp
 @@ -337,6 +337,22 @@ static constexpr WinMenuKeyDefinition winKeyDefs[]
@@ -4654,7 +4791,7 @@ index 4ca4eae..6943271 100644
  				}
  			}
  		}
-@@ -4875,15 +4913,25 @@ void NppParameters::writeSession(const Session& session, const wchar_t* fileName
+@@ -4877,15 +4915,25 @@ void NppParameters::writeSession(const Session& session, const wchar_t* fileName
  			size_t activeIndex = 0;
  		};
  
@@ -4683,7 +4820,7 @@ index 4ca4eae..6943271 100644
  
  			for (const auto& vsFile : viewSessionFiles)
 diff --git a/PowerEditor/src/Parameters.h b/PowerEditor/src/Parameters.h
-index 0cfd1b0..8bf1f6b 100644
+index de95b42..09c2e69 100644
 --- a/PowerEditor/src/Parameters.h
 +++ b/PowerEditor/src/Parameters.h
 @@ -168,6 +168,21 @@ struct Session
@@ -4708,7 +4845,7 @@ index 0cfd1b0..8bf1f6b 100644
  };
  
  
-@@ -1737,6 +1752,11 @@ public:
+@@ -1742,6 +1757,11 @@ public:
  	void saveConfig_xml() const;
  
  	const std::wstring& getUserPath() const { return _userPath; }
@@ -4720,7 +4857,7 @@ index 0cfd1b0..8bf1f6b 100644
  
  	const std::wstring& getUserDefineLangFolderPath() const { return _userDefineLangsFolderPath; }
  
-@@ -1906,6 +1926,7 @@ private:
+@@ -1911,6 +1931,7 @@ private:
  	std::wstring _tabContextMenuPath;
  	std::wstring _serverWhiteListPath;
  	std::wstring _sessionPath;
@@ -4729,10 +4866,10 @@ index 0cfd1b0..8bf1f6b 100644
  	std::wstring _userPath;
  	std::wstring _stylerPath;
 diff --git a/PowerEditor/src/ScintillaComponent/Buffer.cpp b/PowerEditor/src/ScintillaComponent/Buffer.cpp
-index 909c6bc..a0930a6 100644
+index 0cbf65e..4d4a029 100644
 --- a/PowerEditor/src/ScintillaComponent/Buffer.cpp
 +++ b/PowerEditor/src/ScintillaComponent/Buffer.cpp
-@@ -855,11 +855,19 @@ void FileManager::checkFilesystemChanges(bool bCheckOnlyCurrentBuffer)
+@@ -861,11 +861,19 @@ void FileManager::checkFilesystemChanges(bool bCheckOnlyCurrentBuffer)
  		buffer->checkFileState();
  
  		// If the 2nd view is visible, check for current file modification in the 2nd view as well
@@ -4755,7 +4892,7 @@ index 909c6bc..a0930a6 100644
  			bool reload = bufOnOtherView->getNeedReload();
  			if (!reload)
  				bufOnOtherView->checkFileState();
-@@ -1320,6 +1328,14 @@ bool FileManager::backupCurrentBuffer()
+@@ -1326,6 +1334,14 @@ bool FileManager::backupCurrentBuffer()
  					::CreateDirectory(backupFilePath.c_str(), NULL);
  				}
  
@@ -4771,7 +4908,7 @@ index 909c6bc..a0930a6 100644
  
  				const int temBufLen = 32;
 diff --git a/PowerEditor/src/ScintillaComponent/ScintillaEditView.cpp b/PowerEditor/src/ScintillaComponent/ScintillaEditView.cpp
-index c6d61b2..098ad2e 100644
+index 0113175..7b9a714 100644
 --- a/PowerEditor/src/ScintillaComponent/ScintillaEditView.cpp
 +++ b/PowerEditor/src/ScintillaComponent/ScintillaEditView.cpp
 @@ -46,6 +46,7 @@
@@ -4782,7 +4919,7 @@ index c6d61b2..098ad2e 100644
  #include "NppConstants.h"
  #include "NppDarkMode.h"
  #include "Parameters.h"
-@@ -561,7 +562,7 @@ LRESULT CALLBACK ScintillaEditView::ScintillaProc(
+@@ -564,7 +565,7 @@ LRESULT CALLBACK ScintillaEditView::ScintillaProc(
  			POINT pt{};
  			POINTS pts = MAKEPOINTS(lParam);
  			POINTSTOPOINT(pt, pts);
@@ -4791,7 +4928,7 @@ index c6d61b2..098ad2e 100644
  
  			// Hack for Synaptics TouchPad Driver
  			auto className = std::string(26, '\0');
-@@ -1217,7 +1218,7 @@ void ScintillaEditView::setExternalLexer(LangType typeDoc) const
+@@ -1220,7 +1221,7 @@ void ScintillaEditView::setExternalLexer(LangType typeDoc) const
  	ILexer5* iLex5 = externalLexer->fnCL(externalLexer->_name.c_str());
  	if (!iLex5)
  		return;
@@ -4800,7 +4937,7 @@ index c6d61b2..098ad2e 100644
  
  	::SendMessage(_hParent, NPPM_INTERNAL_EXTERNALLEXERBUFFER, 0, reinterpret_cast<LPARAM>(getCurrentBufferID()));
  
-@@ -2334,7 +2335,7 @@ bool ScintillaEditView::setLexerFromLangID(int langID) const // Internal lexer o
+@@ -2338,7 +2339,7 @@ bool ScintillaEditView::setLexerFromLangID(int langID) const // Internal lexer o
  		return false;
  
  	const char* lexerNameID = _langNameInfoArray[langID]._lexerID;
@@ -4809,7 +4946,7 @@ index c6d61b2..098ad2e 100644
  	return true;
  }
  
-@@ -2343,6 +2344,7 @@ void ScintillaEditView::activateBuffer(BufferID buffer, bool force)
+@@ -2347,6 +2348,7 @@ void ScintillaEditView::activateBuffer(BufferID buffer, bool force)
  {
  	if (buffer == BUFFER_INVALID) return;
  	if (!force && buffer == _currentBuffer)	return;
@@ -5059,10 +5196,45 @@ index ddcf11c..e1f0dbd 100644
  	Window* _pWin0 = nullptr; // left or top window
  	Window* _pWin1 = nullptr; // right or bottom window
 diff --git a/PowerEditor/src/WinControls/TabBar/TabBar.cpp b/PowerEditor/src/WinControls/TabBar/TabBar.cpp
-index 57b5251..15971c5 100644
+index 57b5251..a0d895b 100644
 --- a/PowerEditor/src/WinControls/TabBar/TabBar.cpp
 +++ b/PowerEditor/src/WinControls/TabBar/TabBar.cpp
-@@ -884,6 +884,10 @@ LRESULT TabBarPlus::runProc(HWND hwnd, UINT Message, WPARAM wParam, LPARAM lPara
+@@ -683,6 +683,9 @@ LRESULT TabBarPlus::TabBarPlusProc(
+ 	return ::DefSubclassProc(hwnd, Message, wParam, lParam);
+ }
+ 
++// KEX: from KexSuiteHost.h, declared here to keep the include list untouched
++namespace kexsuite { bool tabClickOnRelease(); }
++
+ LRESULT TabBarPlus::runProc(HWND hwnd, UINT Message, WPARAM wParam, LPARAM lParam)
+ {
+ 	switch (Message)
+@@ -874,16 +877,34 @@ LRESULT TabBarPlus::runProc(HWND hwnd, UINT Message, WPARAM wParam, LPARAM lPara
+ 				}
+ 			}
+ 
++			bool doDragNDrop = NppParameters::getInstance().getNppGUI()._tabStatus & TAB_DRAGNDROP;
++
++			// KEX: a press on another tab only picks it up, so it can be dragged to another view without its own
++			// view switching to it first; the click switches tabs when the button comes up without a drag
++			_kexPendingTab = -1;
++			if (doDragNDrop && wParam != 2 && nTab != -1 && !(::GetWindowLongPtr(_hSelf, GWL_STYLE) & TCS_BUTTONS) &&
++				nTab != static_cast<int32_t>(::SendMessage(_hSelf, TCM_GETCURSEL, 0, 0)) && kexsuite::tabClickOnRelease())
++			{
++				_kexPendingTab = nTab;
++				_mightBeDragging = true;
++				_kexPressPoint = POINT{ static_cast<short>(LOWORD(lParam)), static_cast<short>(HIWORD(lParam)) };
++				::SetCapture(hwnd);
++				return 0;
++			}
++
+ 			const auto resVal = ::DefSubclassProc(hwnd, Message, wParam, lParam);
+ 			int currentTabOn = static_cast<int32_t>(::SendMessage(_hSelf, TCM_GETCURSEL, 0, 0));
+ 
+ 			if (wParam == 2)
+ 				return resVal;
+ 
+-			bool doDragNDrop = NppParameters::getInstance().getNppGUI()._tabStatus & TAB_DRAGNDROP;
  			if (doDragNDrop)
  			{
  				_mightBeDragging = true;
@@ -5073,17 +5245,34 @@ index 57b5251..15971c5 100644
  			}
  
  			notify(NM_CLICK, currentTabOn);
-@@ -917,7 +921,8 @@ LRESULT TabBarPlus::runProc(HWND hwnd, UINT Message, WPARAM wParam, LPARAM lPara
+@@ -916,15 +937,24 @@ LRESULT TabBarPlus::runProc(HWND hwnd, UINT Message, WPARAM wParam, LPARAM lPara
+ 				{
  					_mightBeDragging = false;
  					_dragCount = 0;
++					_kexPendingTab = -1; // KEX
  				}
 -				else if (++_dragCount > 2)
 +				else if (std::abs(static_cast<short>(LOWORD(lParam)) - _kexPressPoint.x) > ::GetSystemMetrics(SM_CXDRAG) ||
 +				         std::abs(static_cast<short>(HIWORD(lParam)) - _kexPressPoint.y) > ::GetSystemMetrics(SM_CYDRAG)) // KEX: Windows' drag distance, not 3 mouse moves
  				{
- 					int tabSelected = static_cast<int32_t>(::SendMessage(_hSelf, TCM_GETCURSEL, 0, 0));
+-					int tabSelected = static_cast<int32_t>(::SendMessage(_hSelf, TCM_GETCURSEL, 0, 0));
++					// KEX: the tab pressed, which may not be the active one
++					int tabSelected = _kexPendingTab >= 0 ? _kexPendingTab : static_cast<int32_t>(::SendMessage(_hSelf, TCM_GETCURSEL, 0, 0));
  
-@@ -932,6 +937,7 @@ LRESULT TabBarPlus::runProc(HWND hwnd, UINT Message, WPARAM wParam, LPARAM lPara
+ 					if (tabSelected >= 0)
+ 					{
+ 						_nSrcTab = _nTabDragged = tabSelected;
+ 						_isDragging = true;
++						TCITEM kexItem{};
++						kexItem.mask = TCIF_PARAM;
++						::SendMessage(_hSelf, TCM_GETITEM, tabSelected, reinterpret_cast<LPARAM>(&kexItem));
++						_kexDragBuffer = reinterpret_cast<void*>(kexItem.lParam);
++						_kexDragDeferred = _kexPendingTab >= 0;
++						_kexPendingTab = -1;
+ 
+ 						// TLS_BUTTONS is already captured on Windows and will break on ::SetCapture
+ 						// However, this is not the case for WINE/ReactOS and must ::SetCapture
+@@ -932,6 +962,7 @@ LRESULT TabBarPlus::runProc(HWND hwnd, UINT Message, WPARAM wParam, LPARAM lPara
  						{
  							::SetCapture(hwnd);
  						}
@@ -5091,7 +5280,7 @@ index 57b5251..15971c5 100644
  					}
  				}
  			}
-@@ -948,6 +954,7 @@ LRESULT TabBarPlus::runProc(HWND hwnd, UINT Message, WPARAM wParam, LPARAM lPara
+@@ -948,6 +979,7 @@ LRESULT TabBarPlus::runProc(HWND hwnd, UINT Message, WPARAM wParam, LPARAM lPara
  				// For using the function "WindowFromPoint" afterward!!!
  				::GetCursorPos(&_draggingPoint);
  				draggingCursor(_draggingPoint);
@@ -5099,7 +5288,7 @@ index 57b5251..15971c5 100644
  				return TRUE;
  			}
  			else
-@@ -1100,6 +1107,8 @@ LRESULT TabBarPlus::runProc(HWND hwnd, UINT Message, WPARAM wParam, LPARAM lPara
+@@ -1100,10 +1132,26 @@ LRESULT TabBarPlus::runProc(HWND hwnd, UINT Message, WPARAM wParam, LPARAM lPara
  		{
  			_mightBeDragging = false;
  			_dragCount = 0;
@@ -5108,7 +5297,34 @@ index 57b5251..15971c5 100644
  
  			int xPos = LOWORD(lParam);
  			int yPos = HIWORD(lParam);
-@@ -1184,6 +1193,7 @@ LRESULT TabBarPlus::runProc(HWND hwnd, UINT Message, WPARAM wParam, LPARAM lPara
+ 			int currentTabOn = getTabIndexAt(xPos, yPos);
++
++			// KEX: a click on another tab that never became a drag: now the view switches to it
++			if (_kexPendingTab >= 0 && !_isDragging)
++			{
++				const int kexTab = _kexPendingTab;
++				_kexPendingTab = -1;
++				if (kexTab < static_cast<int32_t>(::SendMessage(_hSelf, TCM_GETITEMCOUNT, 0, 0)))
++				{
++					setActiveTab(kexTab);
++					notify(NM_CLICK, kexTab);
++				}
++				return 0;
++			}
++
+ 			if (_isDragging)
+ 			{
+ 				if (::GetCapture() == _hSelf)
+@@ -1116,6 +1164,8 @@ LRESULT TabBarPlus::runProc(HWND hwnd, UINT Message, WPARAM wParam, LPARAM lPara
+ 				}
+ 
+ 				notify(_isDraggingInside?TCN_TABDROPPED:TCN_TABDROPPEDOUTSIDE, currentTabOn);
++				_kexDragBuffer = nullptr; // KEX
++				_kexDragDeferred = false;
+ 				return 0;
+ 			}
+ 
+@@ -1184,6 +1234,7 @@ LRESULT TabBarPlus::runProc(HWND hwnd, UINT Message, WPARAM wParam, LPARAM lPara
  			if (_isDragging)
  			{
  				_isDragging = false;
@@ -5116,7 +5332,7 @@ index 57b5251..15971c5 100644
  				return 0;
  			}
  			break;
-@@ -1831,10 +1841,12 @@ void TabBarPlus::drawItem(DRAWITEMSTRUCT* pDrawItemStruct, bool isDarkMode)
+@@ -1831,10 +1882,12 @@ void TabBarPlus::drawItem(DRAWITEMSTRUCT* pDrawItemStruct, bool isDarkMode)
  	::RestoreDC(hDC, nSavedDC);
  }
  
@@ -5130,8 +5346,27 @@ index 57b5251..15971c5 100644
  	if (_hSelf == hWin)
  		::SetCursor(::LoadCursor(NULL, IDC_ARROW));
  	else
+@@ -1940,8 +1993,17 @@ void TabBarPlus::exchangeItemData(POINT point)
+ 				return;
+ 			}
+ 
+-			if (exchangeTabItemData(_nTabDragged, nTab))
++			// KEX: a tab dragged without being switched to moves along the bar, and the active tab stays active
++			int kexActive = _kexDragDeferred ? getCurrentTabIndex() : -1;
++			if (exchangeTabItemData(_nTabDragged, nTab, !_kexDragDeferred))
+ 			{
++				// the tabs between the two places moved by one; so did the active one if it is among them
++				if (kexActive > _nTabDragged && kexActive <= nTab)
++					--kexActive;
++				else if (kexActive >= nTab && kexActive < _nTabDragged)
++					++kexActive;
++				if (kexActive >= 0)
++					::SendMessage(_hSelf, TCM_SETCURSEL, kexActive, 0);
+ 				_previousTabSwapped = _nTabDragged;
+ 				_nTabDragged = nTab;
+ 			}
 diff --git a/PowerEditor/src/WinControls/TabBar/TabBar.h b/PowerEditor/src/WinControls/TabBar/TabBar.h
-index a2c3e1f..309b16c 100644
+index a2c3e1f..e2bd375 100644
 --- a/PowerEditor/src/WinControls/TabBar/TabBar.h
 +++ b/PowerEditor/src/WinControls/TabBar/TabBar.h
 @@ -17,6 +17,14 @@
@@ -5149,27 +5384,41 @@ index a2c3e1f..309b16c 100644
  #include <windows.h>
  
  #include <commctrl.h>
-@@ -188,6 +196,7 @@ protected:
+@@ -151,6 +159,10 @@ public :
+ 		return _draggingPoint;
+ 	}
+ 
++	// KEX: the document being dragged, and whether its view still shows another tab (pressed, never switched to)
++	void* kexDragBuffer() const { return _kexDragBuffer; }
++	bool kexDragDeferred() const { return _kexDragDeferred; }
++	int kexDraggedIndex() const { return _nTabDragged; }
+ 	void resetDraggingPoint() {
+ 		_draggingPoint.x = 0;
+ 		_draggingPoint.y = 0;
+@@ -188,6 +200,10 @@ protected:
  	// drag & drop members
  	bool _mightBeDragging = false;
  	int _dragCount = 0;
 +	POINT _kexPressPoint{}; // KEX: where the tab was pressed (client coordinates)
++	int _kexPendingTab = -1; // KEX: a tab pressed but not switched to yet (it switches when the click ends without a drag)
++	void* _kexDragBuffer = nullptr; // KEX: the document of the tab being dragged
++	bool _kexDragDeferred = false; // KEX: that tab was not the active one (the view was never switched to it)
  	bool _isDragging = false;
  	bool _isDraggingInside = false;
      int _nSrcTab = -1;
 diff --git a/PowerEditor/src/WinControls/VerticalFileSwitcher/VerticalFileSwitcher.cpp b/PowerEditor/src/WinControls/VerticalFileSwitcher/VerticalFileSwitcher.cpp
-index 726e507..0ec69e3 100644
+index a31b97b..a8cdbdb 100644
 --- a/PowerEditor/src/WinControls/VerticalFileSwitcher/VerticalFileSwitcher.cpp
 +++ b/PowerEditor/src/WinControls/VerticalFileSwitcher/VerticalFileSwitcher.cpp
-@@ -17,6 +17,7 @@
+@@ -16,6 +16,7 @@
  
  
  #include "VerticalFileSwitcher.h"
 +#include "KexApi.h"
- #include "menuCmdID.h"
- #include "Parameters.h"
- #include "resource.h"
-@@ -605,15 +606,17 @@ void VerticalFileSwitcher::activateDoc(TaskLstFnStatus *tlfs) const
+ 
+ #include <windows.h>
+ 
+@@ -585,15 +586,17 @@ void VerticalFileSwitcher::activateDoc(TaskLstFnStatus *tlfs) const
  	int view = tlfs->_iView;
  	BufferID bufferID = static_cast<BufferID>(tlfs->_bufID);
  	
@@ -5180,9 +5429,10 @@ index 726e507..0ec69e3 100644
  	if (bufferID == currentBufID && view == currentView)
  		return;
  	
- 	int docPosInfo = static_cast<int32_t>(::SendMessage(_hParent, NPPM_GETPOSFROMBUFFERID, reinterpret_cast<WPARAM>(bufferID), view));
+-	const auto docPosInfo = static_cast<int>(::SendMessage(_hParent, NPPM_GETPOSFROMBUFFERID, reinterpret_cast<WPARAM>(bufferID), view));
 -	int view2set = docPosInfo >> 30;
 -	int index2Switch = (docPosInfo << 2) >> 2;
++	int docPosInfo = static_cast<int32_t>(::SendMessage(_hParent, NPPM_GETPOSFROMBUFFERID, reinterpret_cast<WPARAM>(bufferID), view));
 +	if (docPosInfo == -1)
 +		return;
 +	int view2set = static_cast<int>(static_cast<UINT>(docPosInfo) >> 30); // KEX: views 2 and 3 set the sign bit
@@ -5190,12 +5440,14 @@ index 726e507..0ec69e3 100644
  
  	::SendMessage(_hParent, NPPM_ACTIVATEDOC, view2set, index2Switch);
  }
-@@ -624,8 +627,10 @@ void VerticalFileSwitcher::closeDoc(TaskLstFnStatus *tlfs) const
+@@ -603,9 +606,11 @@ void VerticalFileSwitcher::closeDoc(TaskLstFnStatus *tlfs) const
+ 	int view = tlfs->_iView;
  	BufferID bufferID = static_cast<BufferID>(tlfs->_bufID);
  		
- 	int docPosInfo = static_cast<int32_t>(::SendMessage(_hParent, NPPM_GETPOSFROMBUFFERID, reinterpret_cast<WPARAM>(bufferID), view));
+-	const auto docPosInfo = static_cast<int>(::SendMessage(_hParent, NPPM_GETPOSFROMBUFFERID, reinterpret_cast<WPARAM>(bufferID), view));
 -	int view2set = docPosInfo >> 30;
 -	int index2Switch = (docPosInfo << 2) >> 2;
++	int docPosInfo = static_cast<int32_t>(::SendMessage(_hParent, NPPM_GETPOSFROMBUFFERID, reinterpret_cast<WPARAM>(bufferID), view));
 +	if (docPosInfo == -1)
 +		return;
 +	int view2set = static_cast<int>(static_cast<UINT>(docPosInfo) >> 30); // KEX: views 2 and 3 set the sign bit
@@ -5372,10 +5624,10 @@ index 408b4ac..82a84c3 100644
  #define    IDM_TOOL  (IDM + 8500)
      #define    IDM_TOOL_MD5_GENERATE                    (IDM_TOOL + 1)
 diff --git a/PowerEditor/src/resource.h b/PowerEditor/src/resource.h
-index ba2633a..c614d36 100644
+index 07291b5..13f6053 100644
 --- a/PowerEditor/src/resource.h
 +++ b/PowerEditor/src/resource.h
-@@ -797,6 +797,7 @@
+@@ -798,6 +798,7 @@
  #define MENUINDEX_MACRO    8
  #define MENUINDEX_RUN      9
  #define MENUINDEX_PLUGINS  10
@@ -5387,19 +5639,35 @@ index ba2633a..c614d36 100644
 +#define MENUINDEX_HELP     13
 +#define MENUINDEX_LIST     15
 diff --git a/PowerEditor/src/winmain.cpp b/PowerEditor/src/winmain.cpp
-index a90196b..f707661 100644
+index 2e6a088..59a5b3c 100644
 --- a/PowerEditor/src/winmain.cpp
 +++ b/PowerEditor/src/winmain.cpp
-@@ -635,6 +635,8 @@ static LRESULT CALLBACK IpcSenderProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+@@ -636,6 +636,8 @@ static LRESULT CALLBACK IpcSenderProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
  	return ::DefWindowProcW(hwnd, msg, wp, lp);
  }
  
-+namespace kexsuite { HWND desktopHandOff(HWND running, const wchar_t* settingsDir, wchar_t* desktopKey, int keyLen); } // KEX: KexSuiteHost.h
++namespace kexsuite { HWND desktopHandOff(HWND running, const wchar_t* settingsDir, wchar_t* desktopKey, int keyLen); bool desktopFirstSession(const wchar_t* settingsDir, wchar_t* key, int keyLen); } // KEX: KexSuiteHost.h
 +
  int WINAPI wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE /*hPrevInstance*/, _In_ PWSTR pCmdLine, _In_ int /*nShowCmd*/)
  {
  	g_nppStartTimePoint = std::chrono::steady_clock::now();
-@@ -877,6 +879,15 @@ int WINAPI wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE /*hPrevInstance
+@@ -824,6 +826,15 @@ int WINAPI wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE /*hPrevInstance
+ 		cmdLineParams._isNoSession = true;
+ 	}
+ 
++	// KEX: the first Notepad++ opens the tabs of the window last used on this virtual desktop (tabs follow
++	// their window), which is not always the main session
++	if (TheFirstOne && !isMultiInst && !cmdLineParams._isNoSession)
++	{
++		wchar_t kexKey[64] = {};
++		if (kexsuite::desktopFirstSession(nppParameters.getUserPath().c_str(), kexKey, 64))
++			nppParameters.kexUseDesktopSession(kexKey);
++	}
++
+ 	nppParameters.setFunctionListExportBoolean(doFunctionListExport);
+ 	nppParameters.setPrintAndExitBoolean(doPrintAndQuit);
+ 
+@@ -874,6 +885,16 @@ int WINAPI wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE /*hPrevInstance
  			hNotepad_plus = ::FindWindow(Notepad_plus_Window::getClassName(), NULL);
  		}
  
@@ -5407,8 +5675,9 @@ index a90196b..f707661 100644
 +		{
 +			wchar_t desktopKey[64] = {};
 +			hNotepad_plus = kexsuite::desktopHandOff(hNotepad_plus, nppParameters.getUserPath().c_str(), desktopKey, 64);
-+			// this desktop's own session and backups; without a desktop id, no session as -nosession
-+			if (!hNotepad_plus && !(desktopKey[0] && nppParameters.kexUseDesktopSession(desktopKey)))
++			// this desktop's own session and backups ("main": the main session, its window being closed);
++			// without a desktop id, no session as -nosession
++			if (!hNotepad_plus && wcscmp(desktopKey, L"main") != 0 && !(desktopKey[0] && nppParameters.kexUseDesktopSession(desktopKey)))
 +				cmdLineParams._isNoSession = true;
 +		}
 +
@@ -5650,7 +5919,7 @@ index c463313..fcb491b 100644
  	std::unique_ptr<Surface> pixmapIndentGuide;
  	std::unique_ptr<Surface> pixmapIndentGuideHighlight;
 diff --git a/scintilla/src/Editor.cxx b/scintilla/src/Editor.cxx
-index f3edf11..93bf5b3 100644
+index dce1e20..dc11123 100644
 --- a/scintilla/src/Editor.cxx
 +++ b/scintilla/src/Editor.cxx
 @@ -68,6 +68,8 @@
@@ -7385,7 +7654,7 @@ index f3edf11..93bf5b3 100644
  		SetDocPointer(static_cast<Document *>(static_cast<IDocumentEditable *>(PtrFromSPtr(lParam))));
  		return 0;
 diff --git a/scintilla/src/Editor.h b/scintilla/src/Editor.h
-index 95f1437..d43e05f 100644
+index e405d21..083c421 100644
 --- a/scintilla/src/Editor.h
 +++ b/scintilla/src/Editor.h
 @@ -8,6 +8,8 @@

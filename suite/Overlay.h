@@ -1,6 +1,7 @@
 // Overlay.h - per-pixel-alpha layered windows and a tiny software sprite renderer.
 #pragma once
 #include "KexSuite.h"
+#include <cmath>
 
 namespace kex {
 
@@ -42,5 +43,14 @@ void drawSprite(Surface& s, const Sprite& sp, float cx, float cy, float angle, f
 
 // Anti-aliased (fractional-edge) rectangle fill, premultiplied "over".
 void fillRectF(Surface& s, float l, float t, float r, float b, COLORREF c, float alpha);
+
+// A critically damped spring from rest, settled (to 0.5 %) at u = 1: the glide of KEX's tab and view motions.
+inline double springOut(double u)
+{
+    if (u <= 0) return 0;
+    if (u >= 1) return 1;
+    const double k = 7.43;
+    return 1.0 - (1.0 + k * u) * std::exp(-k * u);
+}
 
 } // namespace kex
