@@ -443,7 +443,7 @@ HWND kexsuite::desktopHandOff(HWND running, const wchar_t* settingsDir, wchar_t*
         wcscpy_s(desktopKey, keyLen, key.c_str());
         if (reopened)
         {
-            g_handOffNote = L"no Notepad++ on this desktop: new window with the session last used here (" + key + L")";
+            g_handOffNote = L"no Notepad++ on this desktop: new window with its own session, last used here (" + key + L")";
             return nullptr;
         }
     }

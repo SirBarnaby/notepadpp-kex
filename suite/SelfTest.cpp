@@ -1106,7 +1106,12 @@ void buildSteps()
               && wcscmp(window, L"&Window") == 0 && menuHasId(::GetSubMenu(mm, at + 1), IDM_WINDOW_WINDOWS), L"M1",
               L"the menu bar has its own KEX menu, item %d, between \"%ls\" and \"%ls\"", at + 1, plugins, window);
         const int n = km ? ::GetMenuItemCount(km) : 0;
-        bool group = n == PAGE_COUNT + 2 && (::GetMenuState(km, PAGE_COUNT, MF_BYPOSITION) & MF_SEPARATOR) && ::GetMenuItemID(km, n - 1) == IDM_SETTING_KEX;
+        // the pages, a line, Tabs in Other Windows, a line, Settings...
+        wchar_t other[64] = {};
+        if (km) ::GetMenuStringW(km, PAGE_COUNT + 1, other, 63, MF_BYPOSITION);
+        bool group = n == PAGE_COUNT + 4 && (::GetMenuState(km, PAGE_COUNT, MF_BYPOSITION) & MF_SEPARATOR)
+                     && ::GetSubMenu(km, PAGE_COUNT + 1) && wcscmp(other, L"Tabs in Other &Windows") == 0
+                     && (::GetMenuState(km, PAGE_COUNT + 2, MF_BYPOSITION) & MF_SEPARATOR) && ::GetMenuItemID(km, n - 1) == IDM_SETTING_KEX;
         std::wstring names, items;
         for (int p = 0; p < PAGE_COUNT && group; ++p)
         {
@@ -1122,7 +1127,7 @@ void buildSteps()
             names += (p ? L", " : L"") + std::wstring(t);
             items += (p ? L" / " : L"") + std::to_wstring(switches) + L"+1";
         }
-        check(group, L"M1a", L"the KEX menu: %ls (feature switches + Settings...: %ls), a line, Settings...", names.c_str(), items.c_str());
+        check(group, L"M1a", L"the KEX menu: %ls (feature switches + Settings...: %ls), a line, %ls, a line, Settings...", names.c_str(), items.c_str(), other);
         HMENU sm = subWith(mm, IDM_SETTING_PREFERENCE);
         int import = -1, kexInSettings = 0;
         for (int i = 0, c = sm ? ::GetMenuItemCount(sm) : 0; i < c; ++i)
