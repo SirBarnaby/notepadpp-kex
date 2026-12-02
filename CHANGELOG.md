@@ -17,7 +17,7 @@ Each KEX build is the official Notepad++ of the same version with these features
 
 - Built on **Notepad++ 8.9.9.1** (was 8.9.9). The automatic build for 8.9.9.1 failed until now.
 - Pressing a tab only picks it up; it opens when you let go without dragging. Dragging a tab to another view no longer switches its own view to it first (*KEX Settings* > *Tabs* to turn this off).
-- Touchpad tab swipe: the tab bar and the window title fade across instead of switching at once, a short quick flick switches tabs, and the rest of a switch glides at the speed of your fingers instead of snapping.
+- Touchpad tab swipe: the tab bar and the window title fade across instead of switching at once, and a short quick flick switches tabs. The rest of a switch is as quick as before and starts at least as fast as your fingers went, and fingers put down for the next swipe while one is still finishing start it at once, so fast repeated flicks never get lost.
 
 ## November 2026
 

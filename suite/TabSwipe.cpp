@@ -393,7 +393,15 @@ private:
             if (!newTouch && now < _lockUntil) { _lockUntil = now + LOCK_MS; trace(L" locked"); return true; }
             _state = St::idle;
         }
-        if (_state == St::settling) { _lastWheel = now; return true; }
+        if (_state == St::settling)
+        {
+            // fingers put down again for the next swipe: this one ends where it was going, and the next one starts
+            if (!(touch && _pad.touches() != _gestureTouches)) { _lastWheel = now; return true; }
+            setPos(_to);
+            endSettle(now);
+            _state = St::idle;
+            trace(L" next-swipe");
+        }
         if (_state == St::text)
         {
             const bool over = touch ? _pad.touches() != _gestureTouches : now - _lastWheel > QUIET_MS;
@@ -602,8 +610,9 @@ private:
         settleTo(finish ? 1.0 : 0.0, now, v);
     }
 
-    // The rest of the way: it leaves at the speed the fingers had (toward where it goes) and eases to a stop there,
-    // taking longer the further it has to go. A cubic from that speed to rest: no jump, no bounce.
+    // The rest of the way, quickly: as long as the way left takes at the designed speed (220 ms for a whole swipe,
+    // at least 60 ms), or less when the fingers went faster than that. A cubic that leaves briskly, at least as fast
+    // as the fingers went, and eases to rest there: no jump back, no bounce.
     void settleTo(double target, double now, double v)
     {
         _state = St::settling;
@@ -612,10 +621,10 @@ private:
         _t0 = now;
         const double d = std::abs(_to - _from);
         const double speedOn = target >= 1.0 ? v : -v;   // swipes a second toward where it goes
-        _ms = _settleMs * (0.75 + 0.75 * d);             // at the designed speed: 165 ms for no way at all, 330 ms for a whole swipe
-        if (d > 1e-3 && speedOn > 0) _ms = std::min(_ms, 3.0 * d / speedOn * 1000.0);   // a fast flick: no faster than the fingers went
-        _ms = std::max(_ms, _settleMs * 0.4);
-        _slope = d > 1e-3 ? std::clamp(std::max(0.0, speedOn) * _ms / 1000.0 / d, 0.0, 3.0) : 0.0;
+        _ms = std::max(60.0 / kSpeedSwipe.baseMs, d) * _settleMs;
+        if (d > 1e-3 && speedOn > 0) _ms = std::max(std::min(_ms, 3.0 * d / speedOn * 1000.0), 0.25 * _settleMs);   // a fast flick
+        const double fingers = d > 1e-3 ? std::max(0.0, speedOn) * _ms / 1000.0 / d : 0.0;   // the fingers' speed as a slope
+        _slope = std::clamp(fingers, 2.0, 3.0);
         s_stats.lastSettleMs = static_cast<int>(_ms);
         ::SetTimer(hwnd(), TIMER_TICK, TICK_MS, nullptr);
     }
@@ -626,10 +635,16 @@ private:
         if (_state == St::pending || _state == St::swiping) { checkRelease(now); return; }
         if (_state != St::settling) { ::KillTimer(hwnd(), TIMER_TICK); return; }
         const double k = std::min(1.0, (now - _t0) / _ms);
-        // Hermite: leaves with the slope the fingers gave it, arrives at rest
+        // Hermite: leaves with the slope worked out above, arrives at rest
         const double e = _slope * (k * k * k - 2 * k * k + k) + (3 * k * k - 2 * k * k * k);
         setPos(_from + (_to - _from) * e);
         if (k < 1.0) return;
+        endSettle(now);
+    }
+
+    // the switch (or the slide back) is done
+    void endSettle(double now)
+    {
         ::KillTimer(hwnd(), TIMER_TICK);
         if (_to >= 1.0)
         {
@@ -691,7 +706,9 @@ private:
     {
         _state = St::locked;
         _lockUntil = now + LOCK_MS;
-        _lockTouches = _pad.touches();
+        // the touches of the swipe that just ended: fingers put down since (even while it was still settling) start
+        // the next swipe at once, instead of being taken for its last messages
+        _lockTouches = _gestureTouches;
         _dir = 0;
         _edge = false;
     }
