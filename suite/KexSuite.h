@@ -54,6 +54,10 @@ extern const IID kIID_IVirtualDesktopManager;
 inline LRESULT nppMsg(UINT m, WPARAM w = 0, LPARAM l = 0) { return ::SendMessageW(npp._nppHandle, m, w, l); }
 std::wstring bufferPath(intptr_t bufferId);
 std::wstring fileNameOf(const std::wstring& path);
+std::wstring folderOf(const std::wstring& path);    // "" when it has none
+HFONT iconFont(int px);                             // Windows' icon font (Segoe Fluent Icons, then MDL2 Assets); null under Wine
+// a soft rounded plate under the pointer, as Windows' own small title-bar buttons have
+void paintPlate(HDC dc, const RECT& r, COLORREF back, COLORREF fore, bool pressed, int dpi);
 double nowMs();   // QueryPerformanceCounter in ms
 // Animation speed in percent: 100 = as designed, 200 = twice as fast, 50 = half as fast. One for all of KEX (at the
 // bottom of the KEX Settings window, [General] AnimationSpeed) and one for each animation that has its own: an
@@ -72,7 +76,7 @@ inline constexpr SpeedDef kSpeedCaretGlide{ L"GlideSpeed", 80, L"GlideMs" };
 inline constexpr SpeedDef kSpeedCaretFade{ L"FadeSpeed", 140 };                  // the blink's fades
 inline constexpr SpeedDef kSpeedSnap{ L"Speed", 0 };                             // stretches the lift, drop and glide
 inline constexpr SpeedDef kSpeedSlide{ L"Speed", 200, L"DurationMs" };
-inline constexpr SpeedDef kSpeedSwipe{ L"Speed", 220, L"DurationMs" };           // the settle after the fingers lift
+inline constexpr SpeedDef kSpeedSwipe{ L"Speed", 220, L"DurationMs" };           // the slide once a swipe switches
 inline constexpr SpeedDef kSpeedFold{ L"Speed", 240, L"DurationMs" };
 inline constexpr SpeedDef kSpeedGlint{ L"Speed", 420, L"DurationMs" };
 inline constexpr SpeedDef kSpeedNoteZoom{ L"ZoomSpeed", 320, L"ZoomOpenMs" };
@@ -179,9 +183,10 @@ Module* createTabFold();
 Module* createSaveGlint();
 Module* createEditMotion();
 Module* createWordCount();
+Module* createStatusFolder();
 
 enum ModuleId { M_LETTERS = 0, M_CARET, M_HOTKEY, M_TABS, M_DESKTOP, M_SNAP, M_KEYS, M_GLASS, M_TOKENS, M_FLASH, M_SLIDE, M_SPLASH, M_SWIPE,
-                M_TABFOLD, M_GLINT, M_MOTION, M_WORDS, M_COUNT };
+                M_TABFOLD, M_GLINT, M_MOTION, M_WORDS, M_FOLDER, M_COUNT };
 extern Module* modules[M_COUNT];
 
 // Core services used across modules.
@@ -226,6 +231,10 @@ std::vector<RECT> rangeRects(HWND sciHwnd, Sci_Position a, Sci_Position b, bool 
 void paintSplashBegin();
 void paintSplashEnd();
 struct SplashScope { SplashScope() { paintSplashBegin(); } ~SplashScope() { paintSplashEnd(); } };
+// tokens that took their colour as they were typed (TokenStyles.cpp): they splash, if that is on
+struct PaintRun { int indicator; intptr_t a, b; };
+void paintSplashRuns(HWND sci, const std::vector<PaintRun>& runs);
+bool paintSplashWantsTyped();   // false: no need to look for them
 
 // Self-test entry points
 void selfTestStart(const std::wstring& args);
@@ -274,7 +283,7 @@ struct MotionStats { bool active = false; int started[kMotionCount] = {}; int to
                      float renderMs = 0, presentMs = 0; int renders = 0, reuses = 0; };   // the frames' cost (KexMotionInfo)
 MotionStats motionStats(HWND sciHwnd);
 void motionTestEveryFrame(bool on);   // self-test: paint the view's picture for every frame of a motion (to compare)
-struct SplashStats { int splashes = 0, lastTokens = 0, live = 0, spawned = 0; };
+struct SplashStats { int splashes = 0, lastTokens = 0, live = 0, spawned = 0, typed = 0; };
 SplashStats splashStats();
 struct SlideStats { int seen = 0, started = 0, skipped = 0, lastDir = 0, afterClose = 0; bool active = false;
                     int slides = 0, frames = 0, captures = 0, cancelled = 0, stopReason = 0; float fraction = 0; };
@@ -283,12 +292,14 @@ void slideTestFreeze(double fraction);   // <0 = run normally
 // Touchpad tab swipe (TabSwipe.cpp). swipeSwitching: a view is about to show another document; true when the
 // swipe is doing that (then the tab slide leaves it alone).
 bool swipeSwitching(HWND view);
-struct SwipeStats { int gestures = 0, slides = 0, commits = 0, cancels = 0, textScrolls = 0, notches = 0, edges = 0, lastDir = 0;
-                    double lastPos = 0; bool active = false, holding = false, rawRegistered = false; int fingers = -1;
+struct SwipeStats { int gestures = 0, slides = 0, commits = 0, textScrolls = 0, notches = 0, edges = 0, lastDir = 0;
+                    bool active = false, rawRegistered = false; int fingers = -1;
                     int settleMs = 0;   // a whole swipe's settle at the speeds now
-                    int lastSettleMs = 0;   // the last settle's time (from where it was let go, at the speed it had)
+                    int lastSettleMs = 0;   // the last slide's time (at the speed the fingers had)
                     std::wstring trace; };   // the last decisions, for the self-test's log
 SwipeStats swipeStats();
+struct FolderStats { bool on = false; RECT part{}; int paints = 0, opens = 0; };   // the status bar's folder button (screen rect)
+FolderStats folderStats();
 void swipeTestFingers(int n);   // self-test: pretend this many fingers are on a precision touchpad (-1 = the real one)
 std::wstring effectsInfo();       // the line on the KEX Effects page
 // Tab close and open, save glint (TabMotion.cpp)
@@ -298,11 +309,6 @@ struct TabMotionStats { int folds = 0, unfolds = 0, foldBulk = 0, foldSkipped = 
                         // tab's band crosses the middle of the tab, where the line's band is (view x) and that middle
                         double tabGlintDelay = -1, lineGlintDelay = -1; float lineAtCross = 0, tabMiddle = 0; int glintMs = 0; };
 TabMotionStats tabMotionStats();
-// The tab bar during a touchpad swipe: cross-fades from the bar as it was to the bar with the tab beside active.
-bool tabBarFadeBegin(HWND bar);    // before the tab beside is activated: covers the bar with a picture of it
-void tabBarFadeAfter();            // after: pictures the bar as it is now
-void tabBarFadeTo(double t);       // 0 = as it was, 1 = as it is
-void tabBarFadeEnd();              // the real bar shows again
 void tabMotionTestFreeze(double fraction);   // <0 = run normally
 bool tabMotionTestSave(HWND target, const std::wstring& file);   // the overlay's picture now, as a .bmp
 // what Scintilla's smooth caret drew in the focused view at its last paint (KexScintilla.h)
@@ -349,8 +355,8 @@ void addNoteCommands(HMENU parent, int position);
 struct TabsStats { bool stripVisible = false; RECT strip{}; int tabCount = 0; int activeIndex = -1; int view = 0; std::vector<RECT> tabRects; std::vector<int> dirty; };
 TabsStats tabsStats();
 void tabsTestClick(int index);
-struct SnapStats { bool visible = false; RECT target{}; RECT window{}; int alpha = 0; int shows = 0; int moves = 0; int cancels = 0;
-                   bool lifted = false; RECT lift{}; int liftAlpha = 0; int lifts = 0;
+struct SnapStats { bool visible = false; RECT target{}; RECT window{}; int shows = 0; int moves = 0; int cancels = 0;
+                   bool lifted = false; RECT lift{}; int lifts = 0;
                    int flights = 0;      // the lifted tab flew to where it landed
                    int morphs = 0, morphSkipped = 0, morphFrames = 0; bool morphing = false;   // the views gliding to a new layout
                    int glideMs = 0; };   // the preview's glide at the speeds now

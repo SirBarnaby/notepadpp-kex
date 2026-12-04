@@ -91,6 +91,7 @@ const BoolField kBools[] = {
     { IDC_H_LETTERS, M_LETTERS, L"InQuickNote", 1 },
     { IDC_H_FLASH, M_FLASH, L"InQuickNote", 1 },
     { IDC_SW_REVERSE, M_SWIPE, L"Reverse", 0 },
+    { IDC_P_TYPED, M_SPLASH, L"TypedTokens", 1 },
     { IDC_H_ZOOM, M_HOTKEY, L"ZoomOpen", 0 },
     { IDC_M_NOTE, M_MOTION, L"InQuickNote", 1 },
     { IDC_M_ON0 + 0, M_MOTION, L"Cut", 1 },
@@ -126,9 +127,9 @@ const ComboField kCombos[] = {
     { IDC_G_EDGES, M_GLASS, L"Edges", 0, L"Smooth|Sharp" },
 };
 const int kEnable[M_COUNT] = { IDC_L_EN, IDC_C_EN, IDC_H_EN, IDC_T_EN, IDC_D_EN, IDC_S_EN, IDC_J_EN, IDC_G_EN, IDC_K_EN, IDC_E_EN, IDC_W_EN, IDC_P_EN, IDC_SW_EN,
-                              IDC_F_EN, IDC_GL_EN, IDC_M_EN, IDC_WC_EN };
+                              IDC_F_EN, IDC_GL_EN, IDC_M_EN, IDC_WC_EN, IDC_SF_EN };
 const int kStatus[M_COUNT] = { IDC_L_STATUS, IDC_C_STATUS, IDC_H_STATUS, IDC_T_STATUS, IDC_D_STATUS, IDC_S_STATUS, IDC_J_STATUS, IDC_G_STATUS, IDC_K_STATUS,
-                               IDC_E_STATUS, IDC_W_STATUS, IDC_P_STATUS, IDC_SW_STATUS, IDC_F_STATUS, IDC_GL_STATUS, IDC_M_STATUS, IDC_WC_STATUS };
+                               IDC_E_STATUS, IDC_W_STATUS, IDC_P_STATUS, IDC_SW_STATUS, IDC_F_STATUS, IDC_GL_STATUS, IDC_M_STATUS, IDC_WC_STATUS, IDC_SF_STATUS };
 
 bool has(HWND d, int id) { return ::GetDlgItem(d, id) != nullptr; }
 
@@ -537,7 +538,7 @@ int pageOfModule(int module)
     case M_LETTERS: case M_CARET: case M_KEYS: return PAGE_EDITING;
     case M_TABS: case M_SNAP: case M_SWIPE: return PAGE_TABS;
     case M_GLASS: return PAGE_WINDOWS;
-    case M_TOKENS: case M_WORDS: return PAGE_HIGHLIGHT;
+    case M_TOKENS: case M_WORDS: case M_FOLDER: return PAGE_HIGHLIGHT;
     case M_HOTKEY: return PAGE_NOTE;
     case M_FLASH: case M_SLIDE: case M_SPLASH: case M_TABFOLD: case M_GLINT: return PAGE_EFFECTS;
     case M_MOTION: return PAGE_MOTION;

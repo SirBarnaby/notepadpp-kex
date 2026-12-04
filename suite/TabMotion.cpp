@@ -148,12 +148,7 @@ bool grab(HWND w, Surface& s, int width, int height)
     if (!dc) return false;
     ::BitBlt(s.dc, 0, 0, width, height, dc, 0, 0, SRCCOPY);
     ::ReleaseDC(w, dc);
-    ::GdiFlush();
-    for (int y = 0; y < height; ++y)
-    {
-        uint32_t* row = s.px + static_cast<size_t>(y) * s.stride;
-        for (int x = 0; x < width; ++x) row[x] |= 0xFF000000u;
-    }
+    makeOpaque(s, RECT{ 0, 0, width, height });
     return true;
 }
 
@@ -844,94 +839,6 @@ void Motion::frame()
 
 Module* createTabFold() { return new TabFold(); }
 Module* createSaveGlint() { return new SaveGlint(); }
-
-// ---------------------------------------------------------------------------------------------
-// The tab bar during a touchpad swipe (TabSwipe.cpp): the bar as it was and as it is with the tab beside active,
-// cross-faded by how far the swipe has gone, so the active tab doesn't jump the moment the swipe starts.
-
-namespace {
-
-struct BarCrossFade {
-    HWND bar = nullptr, overlay = nullptr;
-    int w = 0, h = 0;
-    bool haveAfter = false, shown = false;
-    int last = -1;
-    Surface before, after, frame;
-} s_xf;
-
-void crossFadePresent(int k)
-{
-    BarCrossFade& f = s_xf;
-    if (!f.overlay || k == f.last) return;
-    f.last = k;
-    if (!f.frame.ensure(f.w, f.h)) return;
-    for (int y = 0; y < f.h; ++y)
-    {
-        uint32_t* d = rowOf(f.frame, y);
-        const uint32_t* a = rowOf(f.before, y);
-        const uint32_t* b = f.haveAfter ? rowOf(f.after, y) : a;
-        for (int x = 0; x < f.w; ++x)
-        {
-            const uint32_t p = a[x], q = b[x];
-            const uint32_t rb = (((p & 0xFF00FFu) * static_cast<uint32_t>(256 - k) + (q & 0xFF00FFu) * static_cast<uint32_t>(k)) >> 8) & 0xFF00FFu;
-            const uint32_t g = (((p & 0x00FF00u) * static_cast<uint32_t>(256 - k) + (q & 0x00FF00u) * static_cast<uint32_t>(k)) >> 8) & 0x00FF00u;
-            d[x] = 0xFF000000u | rb | g;
-        }
-    }
-    pushLayered(f.overlay, f.frame, screenOrigin(f.bar), SIZE{ f.w, f.h });
-    if (!f.shown)
-    {
-        ::SetWindowPos(f.overlay, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOOWNERZORDER);
-        f.shown = true;
-    }
-}
-
-} // namespace
-
-bool tabBarFadeBegin(HWND bar)
-{
-    tabBarFadeEnd();
-    const int strip = barStrip(bar);
-    if (!strip) return false;
-    BarCrossFade& f = s_xf;
-    RECT rc; ::GetClientRect(bar, &rc);
-    f.bar = bar; f.w = rc.right; f.h = strip;
-    f.haveAfter = false; f.last = -1;
-    if (!grab(bar, f.before, f.w, f.h)) { f.bar = nullptr; return false; }
-    if (!f.overlay || !::IsWindow(f.overlay)) f.overlay = createOverlayWindow(::GetAncestor(bar, GA_ROOT), false, L"KEX tab bar swipe");
-    if (!f.overlay) { f.bar = nullptr; return false; }
-    crossFadePresent(0);   // up at once: the bar changing underneath can't be seen
-    return true;
-}
-
-void tabBarFadeAfter()
-{
-    BarCrossFade& f = s_xf;
-    if (!f.bar) return;
-    ::UpdateWindow(f.bar);
-    f.haveAfter = grab(f.bar, f.after, f.w, f.h);
-    const int k = f.last;
-    f.last = -1;
-    crossFadePresent(std::max(0, k));
-}
-
-void tabBarFadeTo(double t)
-{
-    if (!s_xf.bar) return;
-    // eased, so the old tab's highlight hands over to the new one around the middle of the swipe
-    t = std::clamp(t, 0.0, 1.0);
-    const double e = t * t * (3 - 2 * t);
-    crossFadePresent(static_cast<int>(std::lround(e * 256)));
-}
-
-void tabBarFadeEnd()
-{
-    BarCrossFade& f = s_xf;
-    if (f.overlay && f.shown) ::ShowWindow(f.overlay, SW_HIDE);
-    f.shown = false;
-    f.bar = nullptr;
-    f.haveAfter = false;
-}
 
 TabMotionStats tabMotionStats() { return s_stats; }
 void tabMotionTestFreeze(double fraction) { s_freeze = fraction; }

@@ -153,7 +153,6 @@ public:
         destroyNote(true);
         zoomEnd();
         destroyMsgWindow();
-        if (_glyphFont) { ::DeleteObject(_glyphFont); _glyphFont = nullptr; _glyphPx = 0; }
     }
 
     bool registerKey()
@@ -669,51 +668,14 @@ private:
         _glideT0 = -1;
     }
 
-    // the glyph fonts Windows has for its own pins (Windows 11, then Windows 10); none under Wine
-    HFONT glyphFont(int px)
-    {
-        if (_glyphFont && _glyphPx == px) return _glyphFont;
-        if (_glyphFont) ::DeleteObject(_glyphFont);
-        _glyphFont = nullptr;
-        _glyphPx = px;
-        for (const wchar_t* face : { L"Segoe Fluent Icons", L"Segoe MDL2 Assets" })
-        {
-            HFONT f = ::CreateFontW(-px, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                                    CLEARTYPE_QUALITY, DEFAULT_PITCH, face);
-            if (!f) continue;
-            HDC dc = ::GetDC(nullptr);
-            HGDIOBJ old = ::SelectObject(dc, f);
-            wchar_t got[LF_FACESIZE] = {};
-            ::GetTextFaceW(dc, LF_FACESIZE, got);
-            ::SelectObject(dc, old);
-            ::ReleaseDC(nullptr, dc);
-            if (!_wcsicmp(got, face)) { _glyphFont = f; break; }
-            ::DeleteObject(f);
-        }
-        return _glyphFont;
-    }
-
-    // a soft rounded plate under the pointer, as Windows' own small title-bar buttons have
-    void paintPlate(HDC dc, const RECT& r, COLORREF back, COLORREF fore, bool pressed) const
-    {
-        const int dpi = dpiOf(_note);
-        HBRUSH hb = ::CreateSolidBrush(mixColour(back, fore, pressed ? 0.18 : 0.10));
-        HPEN np = static_cast<HPEN>(::GetStockObject(NULL_PEN));
-        HGDIOBJ ob = ::SelectObject(dc, hb), op = ::SelectObject(dc, np);
-        const int rr = ::MulDiv(6, dpi, 96);
-        ::RoundRect(dc, r.left, r.top + ::MulDiv(1, dpi, 96), r.right + 1, r.bottom, rr, rr);
-        ::SelectObject(dc, ob); ::SelectObject(dc, op);
-        ::DeleteObject(hb);
-    }
-
     // the settings button: Windows' own gear glyph (as its Settings app has), or a small gear drawn by hand
     void paintGear(HDC dc, COLORREF back, COLORREF fore)
     {
         const RECT r = gearRect();
         const int dpi = dpiOf(_note);
-        if (_gearHover || _gearPressed) paintPlate(dc, r, back, fore, _gearPressed);
+        if (_gearHover || _gearPressed) paintPlate(dc, r, back, fore, _gearPressed, dpiOf(_note));
         const COLORREF ink = mixColour(back, fore, _gearHover ? 0.85 : 0.45);
-        if (HFONT f = glyphFont(::MulDiv(10, dpi, 96)))
+        if (HFONT f = iconFont(::MulDiv(10, dpi, 96)))
         {
             const wchar_t glyph = 0xE713;   // Settings
             HGDIOBJ of = ::SelectObject(dc, f);
@@ -742,12 +704,12 @@ private:
     {
         const RECT r = pinRect();
         const int dpi = dpiOf(_note);
-        if (_hover || _pressed) paintPlate(dc, r, back, fore, _pressed);
+        if (_hover || _pressed) paintPlate(dc, r, back, fore, _pressed, dpiOf(_note));
         const COLORREF accent = mixColour(::GetSysColor(COLOR_HIGHLIGHT), fore, 0.15);
         const COLORREF ink = _remember ? (_hover ? fore : accent) : mixColour(back, fore, _hover ? 0.85 : 0.45);
         // pinned: a filled pin, which turns into "unpin" under the pointer; not pinned: an outline pin
         const wchar_t glyph = _remember ? (_hover ? 0xE77A : 0xE841) : 0xE718;
-        if (HFONT f = glyphFont(::MulDiv(10, dpi, 96)))
+        if (HFONT f = iconFont(::MulDiv(10, dpi, 96)))
         {
             HGDIOBJ of = ::SelectObject(dc, f);
             ::SetBkMode(dc, TRANSPARENT);
@@ -1276,8 +1238,6 @@ private:
     std::wstring _tipText;
     POINT _glideFrom{}, _glideTarget{};
     double _glideT0 = -1;
-    HFONT _glyphFont = nullptr;
-    int _glyphPx = 0;
 };
 
 QuickNote* s_mod = nullptr;

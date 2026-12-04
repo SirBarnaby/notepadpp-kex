@@ -319,6 +319,7 @@ void setInfo(HINSTANCE inst, const NppData& d)
         modules[M_GLINT] = createSaveGlint();
         modules[M_MOTION] = createEditMotion();
         modules[M_WORDS] = createWordCount();
+        modules[M_FOLDER] = createStatusFolder();
     }
     catch (...) { for (Module*& m : modules) m = nullptr; }
 }

@@ -12,12 +12,15 @@ Each KEX build is the official Notepad++ of the same version with these features
 - **Views glide**: after a tab is dropped on another view, the views glide into their new layout and the tab flies into its place.
 - **Quick note settings**: a gear to the right of the pin opens the quick note's settings.
 - <kbd>Ctrl</kbd>+<kbd>B</kbd> and <kbd>Ctrl</kbd>+<kbd>I</kbd> inside the right-click menu make the token bold or italic.
+- **Folder button** at the right end of the status bar: opens the document's folder in File Explorer with the file selected. Greyed for a document not saved yet (*KEX Settings* > *Highlighting* to turn it off).
+- **Paint splash for typed tokens**: a token you type that takes its live token style colour splashes paint once the word is finished, as styling it from the menu does (*KEX Settings* > *Effects*).
 
 ### Changed
 
 - Built on **Notepad++ 8.9.9.1** (was 8.9.9). The automatic build for 8.9.9.1 failed until now.
 - Pressing a tab only picks it up; it opens when you let go without dragging. Dragging a tab to another view no longer switches its own view to it first (*KEX Settings* > *Tabs* to turn this off).
-- Touchpad tab swipe: the tab bar and the window title fade across instead of switching at once, and a short quick flick switches tabs. The rest of a switch is as quick as before and starts at least as fast as your fingers went, and fingers put down for the next swipe while one is still finishing start it at once, so fast repeated flicks never get lost.
+- Touchpad tab swipe works like switching desktops in Windows 10: a short swipe is enough, the next tab slides all the way in at once, and stopping half way never undoes it. Fingers put down for the next swipe while one is still sliding start it at once, so fast repeated flicks never get lost.
+- Dragging tabs between views has no fades left: the picked-up tab is solid, the snap preview grows out of it, the tab lands exactly on its new place, and the views glide into their new layout showing their new contents from the start, all on the same spring.
 
 ## November 2026
 

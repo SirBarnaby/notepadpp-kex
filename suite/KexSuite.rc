@@ -140,10 +140,12 @@ BEGIN
     LTEXT           "Right-click a word > Style All Occurrences of Token, or press the menu key, to give it one of the five styles, bold or italic. Text you type or paste later is styled too. In that menu Ctrl+B and Ctrl+I make it bold or italic. Match case and whole word follow the Highlighting page; the colours are Mark Style 1-5 in the Style Configurator.", -1, 12, 50, 436, 34
     LTEXT           "", IDC_K_INFO, 12, 88, 436, 9
 
-    GROUPBOX        "Word count", -1, 4, 110, 452, 44
+    GROUPBOX        "Status bar", -1, 4, 110, 452, 58
     AUTOCHECKBOX    "The status bar counts the words of the document and of the selection", IDC_WC_EN, 12, 123, 260, 10
     LTEXT           "", IDC_WC_STATUS, 280, 124, 168, 9
-    LTEXT           "Words are runs of letters or digits between spaces. Very big files are counted in the background, a slice at a time.", -1, 12, 137, 436, 9
+    LTEXT           "Words are runs of letters or digits between spaces. Very big files are counted in the background, a slice at a time.", -1, 24, 136, 424, 9
+    AUTOCHECKBOX    "A folder button at its right end opens the document's folder in File Explorer", IDC_SF_EN, 12, 151, 260, 10
+    LTEXT           "", IDC_SF_STATUS, 280, 152, 168, 9
 
     LTEXT           "", IDC_SUMMARY, 4, 192, 452, 9
 END
@@ -215,16 +217,17 @@ BEGIN
     LTEXT           "glint", -1, 200, 91, 18, 8
     EDITTEXT        IDC_GL_MS, 220, 89, 28, 12, ES_NUMBER
 
-    GROUPBOX        "Paint splash", -1, 4, 112, 452, 30
+    GROUPBOX        "Paint splash", -1, 4, 112, 452, 42
     AUTOCHECKBOX    "Giving a token a colour splashes paint", IDC_P_EN, 12, 125, 160, 10
     LTEXT           "Drops:", -1, 178, 126, 24, 8
     EDITTEXT        IDC_P_DROPS, 204, 124, 26, 12, ES_NUMBER
     LTEXT           "Speed (%):", -1, 240, 126, 38, 8
     EDITTEXT        IDC_P_MS, 280, 124, 28, 12, ES_NUMBER
     LTEXT           "", IDC_P_STATUS, 318, 126, 130, 9
+    AUTOCHECKBOX    "Also when a token you type takes its colour (live token styles)", IDC_P_TYPED, 24, 139, 260, 10
 
-    AUTOCHECKBOX    "Not when Windows animation effects are off (here and on the Motion page)", IDC_FX_RESPECT, 8, 148, 280, 10
-    LTEXT           "", IDC_E_INFO, 4, 163, 452, 26
+    AUTOCHECKBOX    "Not when Windows animation effects are off (here and on the Motion page)", IDC_FX_RESPECT, 8, 158, 280, 10
+    LTEXT           "", IDC_E_INFO, 4, 171, 452, 19
     LTEXT           "", IDC_SUMMARY, 4, 192, 452, 9
 END
 

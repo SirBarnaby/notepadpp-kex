@@ -5,7 +5,8 @@
 // The moment a drag starts, the tab itself lifts off the bar (a picture of it, slightly larger, with a
 // shadow) and follows the mouse until it is dropped (kexsuite::tabDragged); then it flies to where the tab
 // landed (its new place in the bar, the view it went to, or back home when the drop did nothing) and settles
-// into the real tab there.
+// into the real tab there. Nothing fades: things appear, move and land, on a spring (as macOS and iOS move things),
+// so the eye can follow each piece from where it was to where it went.
 //
 // A press on a tab that isn't the active one only picks it up: the view switches to it when the click ends
 // without a drag (kexsuite::tabClickOnRelease, read by the core's tab bar), so a tab can be dragged to another
@@ -14,7 +15,9 @@
 // When a drop changes the layout (a view opens beside another, or the last tab leaves a view and it closes) the
 // views glide to their new places instead of jumping (kexsuite::viewsMorph): the core has them pictured before
 // and after, and a layered window over the editing area plays the change, each view's picture anchored at its
-// moving top-left corner as a window being resized shows, a new view coming in from the side it opens on.
+// moving top-left corner as a window being resized shows, a new view coming in from the side it opens on. A view
+// shows its new content from the start: cut to its moving frame where the picture is big enough, scaled into it
+// where the view showed another document and gets smaller.
 #include "Effects.h"
 #include <cmath>
 
@@ -26,9 +29,8 @@ const UINT_PTR TIMER_FRAME = 1;
 const double GLIDE_MS = 120;
 const BYTE PREVIEW_ALPHA = 110;
 const UINT_PTR TIMER_LIFT = 2;
-const double LIFT_MS = 130, DROP_MS = 110, FLY_MS = 230, MORPH_MS = 300;
+const double LIFT_MS = 130, FLY_MS = 230, MORPH_MS = 300;
 const UINT WM_LIFT_RELEASED = WM_APP + 71;   // the drag ended and no drop target claimed the tab: it flies home
-const BYTE LIFT_ALPHA = 225;
 const double LIFT_SCALE = 1.06;
 SnapStats s_stats;
 double s_stretch = 1.0;   // what the designed times are multiplied by: the snapping's own speed and the speed for all
@@ -55,12 +57,12 @@ public:
         }
         _wnd = ::CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
             L"KexSuiteTabLift", L"KEX dragged tab", WS_POPUP, 0, 0, 1, 1, npp._nppHandle, nullptr, hInst, nullptr);
-        if (_wnd) { ::SetWindowLongPtrW(_wnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this)); ::SetLayeredWindowAttributes(_wnd, 0, 0, LWA_ALPHA); }
+        if (_wnd) { ::SetWindowLongPtrW(_wnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this)); ::SetLayeredWindowAttributes(_wnd, 0, 255, LWA_ALPHA); }
     }
 
     void destroy()
     {
-        drop(true);
+        drop();
         if (_wnd) { ::DestroyWindow(_wnd); _wnd = nullptr; }
         freeImage();
     }
@@ -97,7 +99,6 @@ public:
         _bar = tabBar;
         _animate = animate;
         _start = nowMs();
-        _dropping = false;
         _overTabs = true;
         _shown = true;
         ++s_stats.lifts;
@@ -109,7 +110,7 @@ public:
 
     void follow(bool overTabs)
     {
-        if (!_shown || _dropping) return;
+        if (!_shown) return;
         _overTabs = overTabs;
         frame();
     }
@@ -117,7 +118,7 @@ public:
     // The drag is over: the tab flies to where it landed, unless a drop target says where first (flyTo).
     void released(HWND tabBar, int index)
     {
-        if (!_shown || _dropping || _flying) return;
+        if (!_shown || _flying) return;
         _releasedBar = tabBar;
         _releasedIndex = index;
         _awaitingTarget = true;
@@ -129,45 +130,36 @@ public:
     {
         if (!_shown) return;
         _awaitingTarget = false;
-        if (!_animate || target.right - target.left < 4 || target.bottom - target.top < 4) { drop(false); return; }
+        if (!_animate || target.right - target.left < 4 || target.bottom - target.top < 4) { drop(); return; }
         RECT now{}; ::GetWindowRect(_wnd, &now);
         _flyFrom = now;
         _flyTo = target;
         _flyStart = nowMs();
-        _flyAlpha = _alpha;
         _flying = true;
-        _dropping = false;
         ++s_stats.flights;
         ::SetTimer(_wnd, TIMER_LIFT, 10, nullptr);
         frame();
     }
 
     // nothing claimed it: back to its place in the bar it was dragged from (the drop did nothing, or it moved in the
-    // bar), or a fade where it is when its tab is gone (a window of its own, another Notepad++)
+    // bar); gone where it is when its tab is gone (a window of its own, another Notepad++, which opens right there)
     void settleHome()
     {
         if (!_awaitingTarget) return;
         _awaitingTarget = false;
         RECT r{};
         if (_releasedBar && ::IsWindow(_releasedBar) && tabRectOf(_releasedBar, _releasedIndex, _buffer, r)) flyTo(r);
-        else drop(false);
+        else drop();
     }
 
-    void drop(bool now)
+    void drop()
     {
         if (!_shown) return;
-        _awaitingTarget = false;
-        if (now || !_animate)
-        {
-            stopFlying();
-            ::KillTimer(_wnd, TIMER_LIFT);
-            ::ShowWindow(_wnd, SW_HIDE);
-            ::SetLayeredWindowAttributes(_wnd, 0, 0, LWA_ALPHA);
-            _shown = _dropping = false;
-            s_stats.lifted = false;
-            return;
-        }
-        if (!_dropping) { _dropping = true; _dropStart = nowMs(); _dropFrom = _alpha; }
+        stopFlying();
+        ::KillTimer(_wnd, TIMER_LIFT);
+        ::ShowWindow(_wnd, SW_HIDE);
+        _shown = false;
+        s_stats.lifted = false;
     }
 
     void frame()
@@ -175,7 +167,7 @@ public:
         if (!_shown) return;
         if (_flying) { flyFrame(); return; }
         // Esc while the tab is lifted (also before any snap preview shows): let go of the tab, as the preview does
-        if (!_dropping && !_awaitingTarget && (::GetAsyncKeyState(VK_ESCAPE) & 0x8000) && _bar && ::GetCapture() == _bar)
+        if (!_awaitingTarget && (::GetAsyncKeyState(VK_ESCAPE) & 0x8000) && _bar && ::GetCapture() == _bar)
         {
             ::ReleaseCapture();   // the tab bar sees its capture end and drops nothing: the tab flies home
             ++s_stats.cancels;
@@ -183,16 +175,9 @@ public:
             return;
         }
         const double t = _animate ? std::min(1.0, (nowMs() - _start) / (LIFT_MS * s_stretch)) : 1.0;
-        const double e = 1 - (1 - t) * (1 - t) * (1 - t);   // ease out
+        const double e = springOut(t);   // picked up at once, rising off the bar
         const double scale = 1 + (LIFT_SCALE - 1) * e;
         const int lift = static_cast<int>(::MulDiv(3, dpiOf(_wnd), 96) * e + 0.5);
-        int alpha = static_cast<int>(LIFT_ALPHA * (_animate ? std::min(1.0, t * 1.5) : 1.0));
-        if (_dropping)
-        {
-            const double d = std::min(1.0, (nowMs() - _dropStart) / (DROP_MS * s_stretch));
-            alpha = static_cast<int>(_dropFrom * (1 - d));
-            if (d >= 1) { drop(true); return; }
-        }
         const int w = static_cast<int>(_w * scale + 0.5), h = static_cast<int>(_h * scale + 0.5);
         POINT c; ::GetCursorPos(&c);
         // the point that was grabbed stays under the mouse; along the tab bar the tab slides in its row
@@ -201,11 +186,9 @@ public:
         if (_overTabs) y = _home.top - (h - _h) / 2 - lift;
         ::SetWindowPos(_wnd, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE);
         if (w != _cw || h != _ch) { _cw = w; _ch = h; ::InvalidateRect(_wnd, nullptr, FALSE); }
-        if (alpha != _alpha) { ::SetLayeredWindowAttributes(_wnd, 0, static_cast<BYTE>(alpha), LWA_ALPHA); _alpha = alpha; }
         s_stats.lifted = true;
         s_stats.lift = RECT{ x, y, x + w, y + h };
-        s_stats.liftAlpha = alpha;
-        if (!_dropping && t >= 1) ::SetTimer(_wnd, TIMER_LIFT, 50, nullptr);   // settled: the drag moves it
+        if (t >= 1) ::SetTimer(_wnd, TIMER_LIFT, 50, nullptr);   // settled: the drag moves it
     }
 
     HWND wnd() const { return _wnd; }
@@ -229,26 +212,22 @@ public:
     }
 
     LPARAM buffer() const { return _buffer; }
+    RECT rect() const { RECT r{}; if (_shown && !_flying) ::GetWindowRect(_wnd, &r); return r; }
 
 private:
     void stopFlying() { _flying = false; _awaitingTarget = false; }
 
-    // the flight to where the tab landed: a critically damped spring for the place and size, the picture fading into
-    // the real tab over its last part
+    // the flight to where the tab landed: a critically damped spring for the place and size, down to the real tab's
+    // own size on top of it, where the picture goes and the tab itself is left
     void flyFrame()
     {
         const double t = std::min(1.0, (nowMs() - _flyStart) / (FLY_MS * s_stretch));
-        const double p = springOut(t);
-        const RECT r = lerpRect(_flyFrom, _flyTo, p);
-        const double fade = std::clamp((t - 0.45) / 0.55, 0.0, 1.0);
-        const int alpha = static_cast<int>(_flyAlpha * (1.0 - fade * fade));
+        const RECT r = lerpRect(_flyFrom, _flyTo, springOut(t));
         const int w = std::max(1L, r.right - r.left), h = std::max(1L, r.bottom - r.top);
         ::SetWindowPos(_wnd, HWND_TOPMOST, r.left, r.top, w, h, SWP_NOACTIVATE);
         if (w != _cw || h != _ch) { _cw = w; _ch = h; ::InvalidateRect(_wnd, nullptr, FALSE); }
-        if (alpha != _alpha) { ::SetLayeredWindowAttributes(_wnd, 0, static_cast<BYTE>(alpha), LWA_ALPHA); _alpha = alpha; }
         s_stats.lift = r;
-        s_stats.liftAlpha = alpha;
-        if (t >= 1) { _flying = false; drop(true); }
+        if (t >= 1) drop();
     }
 
     void freeImage()
@@ -298,16 +277,16 @@ private:
     HDC _dc = nullptr;
     HBITMAP _bmp = nullptr;
     HGDIOBJ _old = nullptr;
-    int _w = 0, _h = 0, _cw = 0, _ch = 0, _alpha = 0, _dropFrom = 0;
+    int _w = 0, _h = 0, _cw = 0, _ch = 0;
     POINT _grab{};
     RECT _home{};
-    bool _shown = false, _dropping = false, _animate = true, _overTabs = true;
-    double _start = 0, _dropStart = 0;
+    bool _shown = false, _animate = true, _overTabs = true;
+    double _start = 0;
     // after the drag: the flight to where the tab landed
     LPARAM _buffer = 0;              // the dragged tab's document (its tab item's data)
     bool _flying = false, _awaitingTarget = false;
     HWND _releasedBar = nullptr;
-    int _releasedIndex = -1, _flyAlpha = 0;
+    int _releasedIndex = -1;
     RECT _flyFrom{}, _flyTo{};
     double _flyStart = 0;
 };
@@ -327,6 +306,7 @@ public:
         for (int v = 0; v < views.count(); ++v)
         {
             _old[v] = paneRect(v);
+            _oldDoc[v] = views.visible(v) ? views.bufferId(v, views.currentIndex(v)) : 0;
             if (!::IsRectEmpty(&_old[v])) ::UnionRect(&_area, &_area, &_old[v]);
         }
         if (::IsRectEmpty(&_area) || !picture(_before)) { ++s_stats.morphSkipped; return; }
@@ -334,7 +314,7 @@ public:
         if (!_wnd) return;
         // the editing area as it is, at once, so the change underneath can't be seen
         if (!_frame.ensure(_area.right - _area.left, _area.bottom - _area.top)) return;
-        copyRect(_frame, _before, RECT{ 0, 0, _frame.w, _frame.h }, POINT{ 0, 0 }, 255);
+        copyRect(_frame, _before, RECT{ 0, 0, _frame.w, _frame.h }, RECT{ 0, 0, _frame.w, _frame.h });
         present();
         ::SetWindowPos(_wnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOOWNERZORDER);
         _ok = true;
@@ -358,6 +338,11 @@ public:
         for (int v = 0; v < views.count(); ++v)
         {
             // a view that opens comes in from the side of the editing area it opens on; one that closes goes out that way
+            // how it shows while it moves: growing (or opening), its new self cut to its frame; getting smaller, as it
+            // showed the same document, or its new document scaled into the frame
+            const bool grows = _new[v].right - _new[v].left >= _old[v].right - _old[v].left && _new[v].bottom - _new[v].top >= _old[v].bottom - _old[v].top;
+            const bool sameDoc = !::IsRectEmpty(&_old[v]) && views.bufferId(v, views.currentIndex(v)) == _oldDoc[v];
+            _fill[v] = grows || ::IsRectEmpty(&_old[v]) ? Fill::cutNew : sameDoc ? Fill::cutOld : Fill::scaleNew;
             if (::IsRectEmpty(&_old[v]) && !::IsRectEmpty(&_new[v])) _old[v] = collapsed(_new[v]);
             else if (!::IsRectEmpty(&_old[v]) && ::IsRectEmpty(&_new[v])) _gone[v] = collapsed(_old[v]);
             else _gone[v] = RECT{};
@@ -378,24 +363,22 @@ public:
         const double t = std::min(1.0, (nowMs() - _start) / _ms);
         const double p = springOut(t);
         // the new layout underneath (the splitters, anything the views don't cover), then each view where it is now
-        copyRect(_frame, _after, RECT{ 0, 0, _frame.w, _frame.h }, POINT{ 0, 0 }, 255);
+        copyRect(_frame, _after, RECT{ 0, 0, _frame.w, _frame.h }, RECT{ 0, 0, _frame.w, _frame.h });
         for (int v = 0; v < views.count(); ++v)
         {
             if (::IsRectEmpty(&_new[v]))
             {
-                // closing: its old picture, squeezed out towards its side, fading
-                if (::IsRectEmpty(&_old[v])) continue;
-                const RECT r = local(lerpRect(_old[v], _gone[v], p));
-                copyRect(_frame, _before, r, POINT{ _old[v].left - _area.left, _old[v].top - _area.top }, static_cast<int>(255 * (1 - p)));
+                // closing: its old picture, pushed out towards its side as its neighbour takes the room
+                if (!::IsRectEmpty(&_old[v])) copyRect(_frame, _before, local(lerpRect(_old[v], _gone[v], p)), local(_old[v]));
                 continue;
             }
             const RECT r = local(lerpRect(_old[v], _new[v], p));
-            const POINT oldAt{ _old[v].left - _area.left, _old[v].top - _area.top }, newAt{ _new[v].left - _area.left, _new[v].top - _area.top };
-            // a view that was there shows what it showed, turning into what it shows now over the glide
-            const bool existed = !::IsRectEmpty(&_old[v]) && _old[v].right - _old[v].left > 1 && _old[v].bottom - _old[v].top > 1;
-            const int mix = static_cast<int>(255 * std::clamp((p - 0.15) / 0.7, 0.0, 1.0));
-            if (existed && mix < 255) copyRect(_frame, _before, r, oldAt, 255);
-            copyRect(_frame, _after, r, newAt, existed ? mix : 255);
+            switch (_fill[v])
+            {
+            case Fill::cutNew: copyRect(_frame, _after, r, local(_new[v])); break;
+            case Fill::cutOld: copyRect(_frame, _before, r, local(_old[v])); break;
+            case Fill::scaleNew: stretchRect(_frame, _after, r, local(_new[v])); break;
+            }
         }
         present();
         ++s_stats.morphFrames;
@@ -445,41 +428,33 @@ private:
         const int aw = _area.right - _area.left, ah = _area.bottom - _area.top;
         if (!s.ensure(aw, ah)) return false;
         ::BitBlt(s.dc, 0, 0, aw, ah, _whole.dc, _area.left - win.left, _area.top - win.top, SRCCOPY);
-        ::GdiFlush();
-        for (int y = 0; y < ah; ++y)
-        {
-            uint32_t* row = s.px + static_cast<size_t>(y) * s.stride;
-            for (int x = 0; x < aw; ++x) row[x] |= 0xFF000000u;
-        }
+        makeOpaque(s, RECT{ 0, 0, aw, ah });
         return true;
     }
 
-    // part of a picture into the frame: its top-left (from) at r's top-left, clipped to r, mixed in by alpha (0..255)
-    static void copyRect(Surface& dst, Surface& src, RECT r, POINT from, int alpha)
+    // part of a picture into the frame: the picture's rectangle `from` with its top-left at r's top-left, cut to r
+    static void copyRect(Surface& dst, const Surface& src, RECT r, const RECT& from)
     {
         const RECT clip{ 0, 0, dst.w, dst.h };
         RECT in{};
-        if (alpha <= 0 || !::IntersectRect(&in, &r, &clip)) return;
-        from.x += in.left - r.left;
-        from.y += in.top - r.top;
-        r = in;
-        if (from.x < 0 || from.y < 0) return;
-        const int w = std::min<int>(r.right - r.left, src.w - from.x), h = std::min<int>(r.bottom - r.top, src.h - from.y);
-        if (w <= 0 || h <= 0) return;
-        const uint32_t k = static_cast<uint32_t>(std::min(alpha, 255));
+        if (!::IntersectRect(&in, &r, &clip)) return;
+        const int fx = from.left + in.left - r.left, fy = from.top + in.top - r.top;
+        if (fx < 0 || fy < 0) return;
+        const int w = std::min({ static_cast<int>(in.right - in.left), static_cast<int>(from.right) - fx, src.w - fx });
+        const int h = std::min({ static_cast<int>(in.bottom - in.top), static_cast<int>(from.bottom) - fy, src.h - fy });
         for (int y = 0; y < h; ++y)
-        {
-            uint32_t* d = dst.px + static_cast<size_t>(r.top + y) * dst.stride + r.left;
-            const uint32_t* s = src.px + static_cast<size_t>(from.y + y) * src.stride + from.x;
-            if (k >= 255) { memcpy(d, s, static_cast<size_t>(w) * 4); continue; }
-            for (int x = 0; x < w; ++x)
-            {
-                const uint32_t a = d[x], b = s[x];
-                const uint32_t rb = (((a & 0xFF00FFu) * (256 - k) + (b & 0xFF00FFu) * k) >> 8) & 0xFF00FFu;
-                const uint32_t g = (((a & 0x00FF00u) * (256 - k) + (b & 0x00FF00u) * k) >> 8) & 0x00FF00u;
-                d[x] = 0xFF000000u | rb | g;
-            }
-        }
+            memcpy(dst.px + static_cast<size_t>(in.top + y) * dst.stride + in.left,
+                   src.px + static_cast<size_t>(fy + y) * src.stride + fx, static_cast<size_t>(std::max(0, w)) * 4);
+    }
+
+    // the picture's rectangle `from` scaled into r (plain pixel picking: it only shows while it moves)
+    static void stretchRect(Surface& dst, const Surface& src, const RECT& r, const RECT& from)
+    {
+        if (r.right <= r.left || r.bottom <= r.top) return;
+        ::SetStretchBltMode(dst.dc, COLORONCOLOR);
+        ::StretchBlt(dst.dc, r.left, r.top, r.right - r.left, r.bottom - r.top,
+                     src.dc, from.left, from.top, from.right - from.left, from.bottom - from.top, SRCCOPY);
+        makeOpaque(dst, r);
     }
 
     void present()
@@ -506,6 +481,9 @@ private:
     HWND _wnd = nullptr;
     Surface _whole, _before, _after, _frame;
     RECT _area{}, _old[4]{}, _new[4]{}, _gone[4]{};
+    intptr_t _oldDoc[4]{};          // the document each view showed before
+    enum class Fill { cutNew, cutOld, scaleNew };
+    Fill _fill[4]{};
     bool _ok = false, _running = false;
     double _start = 0, _ms = MORPH_MS;
 };
@@ -550,7 +528,7 @@ public:
         _wnd = ::CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
             L"KexSuiteSnapPreview", L"KEX tab snapping", WS_POPUP, 0, 0, 1, 1, npp._nppHandle, nullptr, hInst, nullptr);
         if (!_wnd) return false;
-        ::SetLayeredWindowAttributes(_wnd, 0, 0, LWA_ALPHA);
+        ::SetLayeredWindowAttributes(_wnd, 0, PREVIEW_ALPHA, LWA_ALPHA);
         _lift.create();
         s_snap = this;
         return true;
@@ -577,18 +555,19 @@ public:
         {
             _to = to;
             _start = nowMs();
-            if (_animate)
+            // it grows out of the tab being dragged (or, without the lifted tab, out of the middle of the target)
+            const RECT tab = _lift.rect();
+            if (!_animate) _from = to;
+            else if (!::IsRectEmpty(&tab)) _from = tab;
+            else
             {
-                // grow out of the middle of the target while fading in
                 const LONG dx = (to.right - to.left) / 12, dy = (to.bottom - to.top) / 12;
                 _from = RECT{ to.left + dx, to.top + dy, to.right - dx, to.bottom - dy };
             }
-            else _from = to;
             _cur = RECT{};
             _shown = true;
-            _shownTime = nowMs();
             ++s_stats.shows;
-            place(_from, _animate ? 0 : PREVIEW_ALPHA);
+            place(_from);
             ::ShowWindow(_wnd, SW_SHOWNOACTIVATE);
             ::SetTimer(_wnd, TIMER_FRAME, 15, nullptr);
             frame();
@@ -641,12 +620,8 @@ public:
             log(L"tab snapping: drag cancelled with Esc");
             return;
         }
-        double t = _animate ? (nowMs() - _start) / (GLIDE_MS * s_stretch) : 1.0;
-        if (t > 1) t = 1;
-        const double e = 1 - (1 - t) * (1 - t) * (1 - t);   // ease out
-        int alpha = PREVIEW_ALPHA;
-        if (_animate) alpha = static_cast<int>(PREVIEW_ALPHA * std::min(1.0, (nowMs() - _shownTime) / (GLIDE_MS * s_stretch)));
-        place(lerpRect(_from, _to, e), static_cast<BYTE>(alpha));
+        const double t = _animate ? std::min(1.0, (nowMs() - _start) / (GLIDE_MS * s_stretch)) : 1.0;
+        place(lerpRect(_from, _to, springOut(t)));
     }
 
     static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l)
@@ -683,7 +658,7 @@ public:
     }
 
 private:
-    void place(const RECT& rc, BYTE alpha)
+    void place(const RECT& rc)
     {
         const int w = std::max(1L, rc.right - rc.left), h = std::max(1L, rc.bottom - rc.top);
         const bool resized = (w != _cur.right - _cur.left) || (h != _cur.bottom - _cur.top);
@@ -699,14 +674,12 @@ private:
             }
             _cur = rc;
         }
-        if (alpha != _alpha) { ::SetLayeredWindowAttributes(_wnd, 0, alpha, LWA_ALPHA); _alpha = alpha; }
-        if (!_animate || (::EqualRect(&_cur, &_to) && _alpha == PREVIEW_ALPHA))
+        if (!_animate || ::EqualRect(&_cur, &_to))
             ::SetTimer(_wnd, TIMER_FRAME, 50, nullptr);   // settled: only watch for Esc
         else
             ::SetTimer(_wnd, TIMER_FRAME, 15, nullptr);
         s_stats.visible = true;
         s_stats.window = _cur;
-        s_stats.alpha = _alpha;
     }
 
     void hide()
@@ -715,8 +688,6 @@ private:
         ::KillTimer(_wnd, TIMER_FRAME);
         ::ShowWindow(_wnd, SW_HIDE);
         _shown = false;
-        _alpha = 0;
-        ::SetLayeredWindowAttributes(_wnd, 0, 0, LWA_ALPHA);
         s_stats.visible = false;
     }
 
@@ -725,8 +696,7 @@ private:
     ViewMorph _views;
     bool _animate = true, _shown = false, _liftOn = true, _clickOnRelease = true, _glideViews = true;
     RECT _from{}, _to{}, _cur{};
-    double _start = 0, _shownTime = 0;
-    BYTE _alpha = 0;
+    double _start = 0;
 };
 
 } // namespace

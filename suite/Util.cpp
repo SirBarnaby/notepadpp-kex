@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstdarg>
 #include <cwchar>
+#include <map>
 #include <dwmapi.h>
 
 namespace kex {
@@ -106,6 +107,47 @@ std::wstring fileNameOf(const std::wstring& path)
 {
     size_t p = path.find_last_of(L"\\/");
     return p == std::wstring::npos ? path : path.substr(p + 1);
+}
+
+std::wstring folderOf(const std::wstring& path)
+{
+    const size_t p = path.find_last_of(L"\\/");
+    if (p == std::wstring::npos || p == 0) return L"";
+    return path.substr(0, p == 2 && path[1] == L':' ? 3 : p);   // "C:\" keeps its backslash
+}
+
+HFONT iconFont(int px)
+{
+    static std::map<int, HFONT> s_fonts;   // a size or two per DPI; kept for the life of Notepad++
+    const auto it = s_fonts.find(px);
+    if (it != s_fonts.end()) return it->second;
+    HFONT got = nullptr;
+    for (const wchar_t* face : { L"Segoe Fluent Icons", L"Segoe MDL2 Assets" })
+    {
+        HFONT f = ::CreateFontW(-px, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                                CLEARTYPE_QUALITY, DEFAULT_PITCH, face);
+        if (!f) continue;
+        HDC dc = ::GetDC(nullptr);
+        HGDIOBJ old = ::SelectObject(dc, f);
+        wchar_t name[LF_FACESIZE] = {};
+        ::GetTextFaceW(dc, LF_FACESIZE, name);
+        ::SelectObject(dc, old);
+        ::ReleaseDC(nullptr, dc);
+        if (!_wcsicmp(name, face)) { got = f; break; }   // Windows substitutes another font when it has none
+        ::DeleteObject(f);
+    }
+    s_fonts[px] = got;
+    return got;
+}
+
+void paintPlate(HDC dc, const RECT& r, COLORREF back, COLORREF fore, bool pressed, int dpi)
+{
+    HBRUSH hb = ::CreateSolidBrush(mixColour(back, fore, pressed ? 0.18 : 0.10));
+    HGDIOBJ ob = ::SelectObject(dc, hb), op = ::SelectObject(dc, ::GetStockObject(NULL_PEN));
+    const int rr = ::MulDiv(6, dpi, 96);
+    ::RoundRect(dc, r.left, r.top + ::MulDiv(1, dpi, 96), r.right + 1, r.bottom, rr, rr);
+    ::SelectObject(dc, ob); ::SelectObject(dc, op);
+    ::DeleteObject(hb);
 }
 
 double nowMs()
