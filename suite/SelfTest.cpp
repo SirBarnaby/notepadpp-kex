@@ -2090,6 +2090,20 @@ void buildSteps()
         HWND under = ::WindowFromPoint(pc);
         wchar_t underCls[64] = {}, underTitle[64] = {};
         if (under) { ::GetClassNameW(under, underCls, 63); ::GetWindowTextW(::GetAncestor(under, GA_ROOT), underTitle, 63); }
+        // every visible top-level window over that point, top first (one may take the click though it lets WindowFromPoint through)
+        static std::wstring s_over;
+        s_over.clear();
+        static POINT s_pc;
+        s_pc = pc;
+        ::EnumWindows([](HWND w, LPARAM) -> BOOL {
+            RECT wr{};
+            if (::IsWindowVisible(w) && ::GetWindowRect(w, &wr) && ::PtInRect(&wr, s_pc))
+            {
+                wchar_t c[64] = {}; ::GetClassNameW(w, c, 63);
+                s_over += std::wstring(s_over.empty() ? L"" : L" > ") + c;
+            }
+            return TRUE;
+        }, 0);
         clickAt(pc.x, pc.y);
         waitFor([pins] { return hotkeyStats().pins != pins; }, 1500);   // letters may still be falling from Q14: the click can take a while
         pump(50);
@@ -2097,8 +2111,8 @@ void buildSteps()
         if (::GetFocus()) ::GetClassNameW(::GetFocus(), focusCls, 63);
         check(hotkeyStats().pins == pins + 1 && settings.getInt(k, L"RememberPlace", 0) == 1 && settings.getInt(k, L"X", 0) == 80 &&
               settings.getInt(k, L"Y", 0) == 70 && ::GetFocus() == quickNoteEditor(), L"Q19",
-              L"clicking the pin pins the note at 80,70 (\"Open where I left it\" on), the typing focus stays in the note (pins +%d, under the pin: %ls in \"%ls\", focus %ls)",
-              hotkeyStats().pins - pins, underCls, underTitle, focusCls);
+              L"clicking the pin pins the note at 80,70 (\"Open where I left it\" on), the typing focus stays in the note (pins +%d, under the pin: %ls; windows there: %ls; focus %ls)",
+              hotkeyStats().pins - pins, underCls, s_over.c_str(), focusCls);
         return shot(L"quick-note-pinned");
     });
     add([] {
