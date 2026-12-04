@@ -450,7 +450,6 @@ int g_slideCloses = 0, g_closedIdx = -1;
 int g_fadeSlides = 0;       // core slides counted before a tab is closed
 int g_swipeIdx = 0;                        // the tab the swipe steps start from
 SwipeStats g_swipeBefore;
-std::vector<intptr_t> g_swipeOrder;        // the tabs in Ctrl+Tab order before a swipe
 
 // a two-finger swipe as Windows sends it: WM_MOUSEHWHEEL over the view (or its tab bar), in small steps.
 // units > 0 move toward the tab on the right with Windows' default touchpad setting (the content follows
@@ -486,21 +485,6 @@ void swipeOverTab(int units)
         ::SendMessageW(bar, WM_MOUSEHWHEEL, MAKEWPARAM(0, static_cast<WORD>(delta)), MAKELPARAM(pt.x, pt.y));
         pump(4);
     }
-}
-// the buffers of every view, most recent first (Ctrl+Tab order)
-std::vector<intptr_t> recentOrder()
-{
-    std::vector<std::pair<long, intptr_t>> all;
-    for (int v = 0; v < views.count(); ++v)
-        for (int i = 0, n = views.nbFiles(v); i < n; ++i)
-        {
-            const intptr_t b = views.bufferId(v, i);
-            all.push_back({ static_cast<long>(nppMsg(NPPM_KEX_RECENTTAG, static_cast<WPARAM>(b), 0)), b });
-        }
-    std::sort(all.begin(), all.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
-    std::vector<intptr_t> out;
-    for (const auto& a : all) out.push_back(a.second);
-    return out;
 }
 MotionStats g_motionBefore;   // the editor's motion counts before a step
 RECT g_rgWindow{};            // Notepad++'s window before a regression step made it narrow
@@ -683,7 +667,7 @@ int pressHotkey()
 
 // The on/off tick of a feature on its KEX Settings page, clicked the way the user does it.
 const int kEnableBox[M_COUNT] = { IDC_L_EN, IDC_C_EN, IDC_H_EN, IDC_T_EN, IDC_D_EN, IDC_S_EN, IDC_J_EN, IDC_G_EN, IDC_K_EN, IDC_E_EN, IDC_W_EN, IDC_P_EN, IDC_SW_EN,
-                                  IDC_F_EN, IDC_GL_EN, IDC_M_EN };
+                                  IDC_F_EN, IDC_GL_EN, IDC_M_EN, IDC_WC_EN, IDC_SF_EN };
 HWND enableBox(int module)
 {
     if (!prefPage(pageOfModule(module))) { openSettings(); pump(300); }
@@ -1106,7 +1090,12 @@ void buildSteps()
               && wcscmp(window, L"&Window") == 0 && menuHasId(::GetSubMenu(mm, at + 1), IDM_WINDOW_WINDOWS), L"M1",
               L"the menu bar has its own KEX menu, item %d, between \"%ls\" and \"%ls\"", at + 1, plugins, window);
         const int n = km ? ::GetMenuItemCount(km) : 0;
-        bool group = n == PAGE_COUNT + 2 && (::GetMenuState(km, PAGE_COUNT, MF_BYPOSITION) & MF_SEPARATOR) && ::GetMenuItemID(km, n - 1) == IDM_SETTING_KEX;
+        // the pages, a line, Tabs in Other Windows, a line, Settings...
+        wchar_t other[64] = {};
+        if (km) ::GetMenuStringW(km, PAGE_COUNT + 1, other, 63, MF_BYPOSITION);
+        bool group = n == PAGE_COUNT + 4 && (::GetMenuState(km, PAGE_COUNT, MF_BYPOSITION) & MF_SEPARATOR)
+                     && ::GetSubMenu(km, PAGE_COUNT + 1) && wcscmp(other, L"Tabs in Other &Windows") == 0
+                     && (::GetMenuState(km, PAGE_COUNT + 2, MF_BYPOSITION) & MF_SEPARATOR) && ::GetMenuItemID(km, n - 1) == IDM_SETTING_KEX;
         std::wstring names, items;
         for (int p = 0; p < PAGE_COUNT && group; ++p)
         {
@@ -1122,7 +1111,7 @@ void buildSteps()
             names += (p ? L", " : L"") + std::wstring(t);
             items += (p ? L" / " : L"") + std::to_wstring(switches) + L"+1";
         }
-        check(group, L"M1a", L"the KEX menu: %ls (feature switches + Settings...: %ls), a line, Settings...", names.c_str(), items.c_str());
+        check(group, L"M1a", L"the KEX menu: %ls (feature switches + Settings...: %ls), a line, %ls, a line, Settings...", names.c_str(), items.c_str(), other);
         HMENU sm = subWith(mm, IDM_SETTING_PREFERENCE);
         int import = -1, kexInSettings = 0;
         for (int i = 0, c = sm ? ::GetMenuItemCount(sm) : 0; i < c; ++i)
@@ -2097,12 +2086,36 @@ void buildSteps()
               L"the pin sits on the top strip at the right %ls: a button there (%d), the strip beside it still moves the note (%d)",
               rectStr(pin).c_str(), onPin, strip);
         const int pins = hotkeyStats().pins;
+        // what the click lands on (for the log when it misses)
+        HWND under = ::WindowFromPoint(pc);
+        wchar_t underCls[64] = {};
+        if (under) ::GetClassNameW(under, underCls, 63);
+        // every visible top-level window over that point, top first (one may take the click though it lets WindowFromPoint through)
+        static std::wstring s_over;
+        s_over.clear();
+        static POINT s_pc;
+        s_pc = pc;
+        ::EnumWindows([](HWND w, LPARAM) -> BOOL {
+            RECT wr{};
+            if (::IsWindowVisible(w) && ::GetWindowRect(w, &wr) && ::PtInRect(&wr, s_pc))
+            {
+                wchar_t c[64] = {}; ::GetClassNameW(w, c, 63);
+                s_over += std::wstring(s_over.empty() ? L"" : L" > ") + c;
+            }
+            return TRUE;
+        }, 0);
+        // the pointer comes onto the pin first, as a hand does, and the note sees it there before the click
+        mouseTo(pc.x, pc.y);
+        pump(100);
         clickAt(pc.x, pc.y);
         waitFor([pins] { return hotkeyStats().pins != pins; }, 1500);   // letters may still be falling from Q14: the click can take a while
         pump(50);
+        wchar_t focusCls[64] = {};
+        if (::GetFocus()) ::GetClassNameW(::GetFocus(), focusCls, 63);
         check(hotkeyStats().pins == pins + 1 && settings.getInt(k, L"RememberPlace", 0) == 1 && settings.getInt(k, L"X", 0) == 80 &&
               settings.getInt(k, L"Y", 0) == 70 && ::GetFocus() == quickNoteEditor(), L"Q19",
-              L"clicking the pin pins the note at 80,70 (\"Open where I left it\" on), the typing focus stays in the note");
+              L"clicking the pin pins the note at 80,70 (\"Open where I left it\" on), the typing focus stays in the note (pins +%d, under the pin: %ls; windows there: %ls; focus %ls)",
+              hotkeyStats().pins - pins, underCls, s_over.c_str(), focusCls);
         return shot(L"quick-note-pinned");
     });
     add([] {
@@ -2592,63 +2605,59 @@ void buildSteps()
         pump(300);
         g_swipeIdx = views.currentIndex(0);
         g_swipeBefore = swipeStats();
-        g_swipeOrder = recentOrder();
-        // two fingers down, half a swipe to the right
+        // two fingers down, a tenth of a swipe to the right, and they stay down
         swipeTestFingers(2);
+        swipeBy(views.sci(0), 80);
+        return until([] { return !swipeStats().active && !slideStats(views.sci(0)).active; }, 2000);
+    });
+    add([] {
+        const SwipeStats st = swipeStats();
+        const SlideStats sl = slideStats(views.sci(0));
+        check(g_untilOk && views.currentIndex(0) == g_swipeIdx + 1 && st.commits == g_swipeBefore.commits + 1 && st.lastDir == 1
+              && std::fabs(sl.fraction - 1.0f) < 0.001f, L"SW1",
+              L"a short swipe switches: the tab on the right slides all the way in, the fingers still down (tab %d -> %d, %d ms)",
+              g_swipeIdx, views.currentIndex(0), st.lastSettleMs);
+        check(st.lastSettleMs > 0 && st.lastSettleMs <= st.settleMs, L"SW1b", L"the slide takes no longer than a whole swipe's time (%d of %d ms)",
+              st.lastSettleMs, st.settleMs);
+        // the same fingers go on, half a swipe further: one swipe, one tab
         swipeBy(views.sci(0), 400);
         settle(150);
-        return 100;
-    });
-    add([] {
-        HWND s = views.sci(0);
-        const SwipeStats st = swipeStats();
-        const SlideStats sl = slideStats(s);
-        check(st.holding && sl.active && std::fabs(sl.fraction - 0.5f) < 0.02f && views.currentIndex(0) == g_swipeIdx + 1 && st.lastDir == 1, L"SW1",
-              L"half a swipe: the tab on the right is half way in (at %.2f, tab %d -> %d)", sl.fraction, g_swipeIdx, views.currentIndex(0));
-        return shot(L"tab-swipe-half-way");
-    });
-    add([] {
-        pump(450);   // the fingers rest on the pad: no wheel messages, the slide stays
-        const SlideStats sl = slideStats(views.sci(0));
-        check(swipeStats().holding && sl.active && std::fabs(sl.fraction - 0.5f) < 0.02f, L"SW2",
-              L"fingers resting: the slide holds where they left it (%.2f after 450 ms)", sl.fraction);
-        // back to 0.3, then let go: it slides back
-        swipeBy(views.sci(0), -160);
-        settle(60);
-        const float back = slideStats(views.sci(0)).fraction;
+        check(views.currentIndex(0) == g_swipeIdx + 1 && swipeStats().commits == st.commits, L"SW2",
+              L"going on with the same swipe does not switch again (tab %d)", views.currentIndex(0));
         swipeTestFingers(0);
-        check(std::fabs(back - 0.3f) < 0.02f, L"SW3a", L"the slide follows the fingers back (%.2f)", back);
-        return until([] { return !swipeStats().active && !slideStats(views.sci(0)).active; }, 2000);
-    });
-    add([] {
-        const SwipeStats st = swipeStats();
-        const std::vector<intptr_t> order = recentOrder();
-        check(g_untilOk && views.currentIndex(0) == g_swipeIdx && st.cancels == g_swipeBefore.cancels + 1 && st.commits == g_swipeBefore.commits,
-              L"SW3", L"let go before half way: it slides back to the first tab (tab %d)", views.currentIndex(0));
-        check(order == g_swipeOrder, L"SW3b", L"the Ctrl+Tab order is as it was before the swipe (%d tabs)", static_cast<int>(order.size()));
-        // most of the way, then let go: the tab on the right stays
+        pump(100);
+        // the next swipe: half way back to the left, then the fingers rest there
+        g_swipeBefore = swipeStats();
         swipeTestFingers(2);
-        swipeBy(views.sci(0), 560);
-        swipeTestFingers(0);
+        swipeBy(views.sci(0), -400);
+        pump(450);
         return until([] { return !swipeStats().active && !slideStats(views.sci(0)).active; }, 2000);
     });
     add([] {
         const SwipeStats st = swipeStats();
-        const SlideStats sl = slideStats(views.sci(0));
-        check(g_untilOk && views.currentIndex(0) == g_swipeIdx + 1 && st.commits == g_swipeBefore.commits + 1 && std::fabs(sl.fraction - 1.0f) < 0.001f,
-              L"SW4", L"let go past half way: the switch finishes (tab %d, last frame at %.2f)", views.currentIndex(0), sl.fraction);
-        // a quick flick the other way, only a fifth of a swipe long: back to the tab on the left
+        check(g_untilOk && views.currentIndex(0) == g_swipeIdx && st.lastDir == -1 && st.commits == g_swipeBefore.commits + 1, L"SW3",
+              L"stopping half way never undoes a swipe: the tab on the left stays (tab %d)", views.currentIndex(0));
+        swipeTestFingers(0);
+        pump(100);
+        // two quick flicks to the right, the second while the first still slides
+        g_swipeBefore = swipeStats();
         swipeTestFingers(2);
-        swipeBy(views.sci(0), -160, 40, 6);
+        swipeBy(views.sci(0), 80, 40, 6);
+        swipeTestFingers(0);
+        pump(20);
+        swipeTestFingers(2);
+        swipeBy(views.sci(0), 80, 40, 6);
         swipeTestFingers(0);
         return until([] { return !swipeStats().active && !slideStats(views.sci(0)).active; }, 2000);
     });
     add([] {
         const SwipeStats st = swipeStats();
-        check(g_untilOk && views.currentIndex(0) == g_swipeIdx && st.lastDir == -1 && st.commits == g_swipeBefore.commits + 2, L"SW5",
-              L"a short quick flick to the left switches to the tab on the left (tab %d)", views.currentIndex(0));
+        check(g_untilOk && views.currentIndex(0) == g_swipeIdx + 2 && st.commits == g_swipeBefore.commits + 2, L"SW4",
+              L"two quick flicks, the second before the first slide ends: two tabs on (tab %d from %d;%ls)", views.currentIndex(0), g_swipeIdx, st.trace.c_str());
+        views.activate(0, 0);
+        pump(300);
         // the first tab: there is nothing on the left
-        const SwipeStats before = st;
+        const SwipeStats before = swipeStats();
         swipeTestFingers(2);
         swipeBy(views.sci(0), -480);
         const bool moved = slideStats(views.sci(0)).active;
@@ -3177,6 +3186,15 @@ void buildSteps()
     add([] {
         HWND s = curSci();
         lettersFreezeAfter(-1);
+        // "red" is a live token style now: typing it again splashes too, once the word is finished
+        const SplashStats bt = splashStats();
+        sci(s, SCI_DOCUMENTEND);
+        for (char c : std::string("red ")) { ::SendMessageW(s, WM_CHAR, static_cast<WPARAM>(c), 1); pump(30); }
+        waitFor([bt] { return splashStats().typed > bt.typed; }, 1500);
+        check(splashStats().typed == bt.typed + 1 && splashStats().lastTokens == 1, L"P1b",
+              L"typing \"red\" (a live token style): it splashes once, when the word is finished (%d)", splashStats().typed - bt.typed);
+        sci(s, SCI_SETSAVEPOINT);
+        waitFor([] { return splashStats().live == 0; }, 3000);
         // the same again: nothing new is coloured, nothing splashes
         const SplashStats before = splashStats();
         const std::vector<intptr_t> red = wordsIn(s, "red");
@@ -4214,6 +4232,46 @@ void buildSteps()
         nppMsg(NPPM_SAVECURRENTFILE);
         nppMsg(NPPM_MENUCOMMAND, 0, IDM_FILE_CLOSE);
         pump(200);
+        focusEditor();
+        return 100;
+    });
+    // ---- the status bar: word counts and the folder button -----------------------------------------
+    add([] {
+        setModuleEnabled(M_WORDS, true, false);
+        setModuleEnabled(M_FOLDER, true, false);
+        writeFile(path(L"w.txt"), "one two three\r\nfour, don't e-mail \xE2\x80\x94 five\r\n");
+        open(L"w.txt");
+        settle(300);
+        HWND bar = ::FindWindowExW(npp._nppHandle, nullptr, STATUSCLASSNAMEW, nullptr);
+        auto part = [bar](int i) { wchar_t t[512] = {}; if (bar && LOWORD(::SendMessageW(bar, SB_GETTEXTLENGTHW, i, 0)) < 511) ::SendMessageW(bar, SB_GETTEXTW, i, reinterpret_cast<LPARAM>(t)); return std::wstring(t); };
+        const std::wstring size = part(STATUSBAR_DOC_SIZE);
+        check(size.find(L"words: 7") != std::wstring::npos, L"SB1", L"the status bar counts the document's words, a dash on its own none: \"%ls\"", size.c_str());
+        HWND s = curSci();
+        sci(s, SCI_SETSEL, 4, 13);   // "two three"
+        settle(150);
+        const std::wstring pos = part(STATUSBAR_CUR_POS);
+        check(pos.find(L"| 2 words") != std::wstring::npos, L"SB2", L"and the selection's: \"%ls\"", pos.c_str());
+        // the folder button: a seventh part at the right end, as wide as the button, drawn by the suite
+        const FolderStats f = folderStats();
+        const int parts = bar ? static_cast<int>(::SendMessageW(bar, SB_GETPARTS, 0, 0)) : 0;
+        const int want = ::MulDiv(28, dpiOf(bar), 96);
+        RECT last{}; if (bar) ::SendMessageW(bar, SB_GETRECT, STATUSBAR_TYPING_MODE, reinterpret_cast<LPARAM>(&last));
+        ::MapWindowPoints(bar, nullptr, reinterpret_cast<POINT*>(&last), 2);
+        check(f.on && parts == 7 && std::abs(static_cast<int>(f.part.right - f.part.left) - want) <= 2 && f.part.left >= last.right - 2 && f.paints > 0,
+              L"SB3", L"a folder button at the right end of the status bar (part %d of %d, %ld px wide, drawn %d times)", STATUSBAR_KEX_FOLDER + 1, parts,
+              f.part.right - f.part.left, f.paints);
+        // its switch: off, the part has no width; on again, it is back
+        setModuleEnabled(M_FOLDER, false, false);
+        pump(100);
+        RECT off{}; if (bar) ::SendMessageW(bar, SB_GETRECT, STATUSBAR_KEX_FOLDER, reinterpret_cast<LPARAM>(&off));
+        setModuleEnabled(M_FOLDER, true, false);
+        pump(100);
+        check(off.right - off.left <= 2 && folderStats().part.right - folderStats().part.left > 2, L"SB4",
+              L"folder button off: its part takes no room (%ld px); on again, it is back", off.right - off.left);
+        sci(s, SCI_SETEMPTYSELECTION, 0);
+        nppMsg(NPPM_MENUCOMMAND, 0, IDM_FILE_CLOSE);
+        pump(200);
+        switchTo(L"a.cpp");
         focusEditor();
         return 100;
     });
@@ -5275,7 +5333,7 @@ void addDemoSteps(const StepAdder& add)
         return 300;
     });
 
-    // ---- touchpad swipe: the tabs follow the fingers -----------------------------------------------------
+    // ---- touchpad swipe: a short swipe switches, as Windows 10 switches desktops ------------------------
     if (demoWanted(L"swipe")) add([] {
         resetDoc(L"main.c");
         HWND s = curSci();
@@ -5284,11 +5342,11 @@ void addDemoSteps(const StepAdder& add)
         settle(300);
         recordStart(L"swipe", npp._nppHandle);
         pump(400);
-        // the tab follows the fingers: let go a third of the way and it slides back
-        for (int i = 0; i < 9; ++i) { swipeBy(s, 30, 30, 0); pump(30); }
+        // a short swipe: the next tab slides all the way in, as Windows 10 switches desktops
+        swipeBy(s, 60, 30, 0);
         pump(1000);
-        // past half way, slowly: on to the next tab
-        for (int i = 0; i < 18; ++i) { swipeBy(curSci(), 30, 30, 0); pump(30); }
+        // slowly, stopping half way: it switches all the same, it never slides back
+        for (int i = 0; i < 9; ++i) { swipeBy(curSci(), 30, 30, 0); pump(30); }
         pump(1000);
         // quick flicks: on to the next one, and back twice
         swipeBy(curSci(), 560, 70, 10); pump(1000);

@@ -16,6 +16,13 @@
 // own styles (initial style and look-backs are mapped back), so its states and the folding are
 // unaffected.
 //
+// While the editor's right-click menu (or the token style menu) is open, Ctrl+B and Ctrl+I make the selected
+// text bold or italic and close the menu, as in a word processor: the same as Style One Token > Bold / Italic.
+//
+// A token typed (or pasted) that takes its colour splashes paint, as giving it the colour from the menu does
+// (PaintSplash.cpp): once it is finished, that is once the caret has moved past its end or rests there a moment, and
+// only if it is still coloured then (typing "int" on the way to "integer" doesn't splash).
+//
 // Style One Token gets Bold and Italic too: they make only that one occurrence bold or italic. Those
 // ranges are kept in an indicator of our own (NPPM_ALLOCATEINDICATOR, never drawn), so they move with
 // the text, and the wrapped lexer makes them bold or italic like the occurrences of a token.
@@ -52,6 +59,10 @@ const size_t kMaxStoredFiles = 500;
 const UINT WM_TOK_MENU = WM_APP + 80;    // lParam: the view the menu key was pressed in
 const UINT WM_TOK_VIEW = WM_APP + 81;    // lParam: a Scintilla that just got its styles from Notepad++
 const UINT WM_TOK_DOC = WM_APP + 82;     // lParam: a document with new variant styles to define
+const UINT_PTR TIMER_SPLASH = 1;         // typed tokens that took their colour, waiting to be finished
+const double kTypedMs = 400;             // an edit this recent, touching the token, made the colour appear: it was typed
+const size_t kMaxFresh = 64;             // typed tokens waiting at most (a big paste: the first ones splash)
+const double kRestMs = 600;              // the caret resting at a new token's end this long: it is finished
 const UINT_PTR kSubclassId = 0x4B45544B; // 'KETK'
 enum { CMD_BOLD = 0, CMD_ITALIC, CMD_CLEAR, CMD_ONE_BOLD, CMD_ONE_ITALIC, CMD_COUNT };
 const size_t kMaxStatics = 2000;          // single styled ranges remembered per file
@@ -108,6 +119,13 @@ HWND g_hidden = nullptr;              // a Scintilla of our own, for documents n
 TokenStats s_stats;
 UINT g_ids[CMD_COUNT] = {};           // our menu command ids (NPPM_ALLOCATECMDID)
 int g_oneInd = -1;                    // our indicator for single bold/italic ranges (NPPM_ALLOCATEINDICATOR)
+// the last edit typed or pasted into a view, and the tokens it coloured, waiting to splash
+HWND g_typedSci = nullptr;
+sptr_t g_typedDoc = 0;
+double g_typedAt = -1e9;
+intptr_t g_typedA = 0, g_typedB = 0;     // the text it put in (or where it took text out)
+struct Fresh { HWND sci; sptr_t doc; int style; intptr_t a, b; double t; };
+std::vector<Fresh> g_fresh;
 
 // ---- Scintilla access ---------------------------------------------------------------------------
 
@@ -202,8 +220,9 @@ void findSpans(const Sci& s, Doc& d, intptr_t a, intptr_t b, std::vector<Span>& 
 }
 
 // Make our runs of the colour indicators inside [a, b) exactly the coloured spans (whole spans are
-// filled, even past b). Only real changes are made: each one makes Notepad++ repaint the view.
-void syncIndicators(const Sci& s, int mask, const std::vector<Span>& spans, intptr_t a, intptr_t b)
+// filled, even past b). Only real changes are made: each one makes Notepad++ repaint the view. The spans that
+// get their colour here and touch the last typed edit go to `fresh`, when given (up to kMaxFresh in all).
+void syncIndicators(const Sci& s, int mask, const std::vector<Span>& spans, intptr_t a, intptr_t b, std::vector<Span>* fresh = nullptr)
 {
     const sptr_t cur = s(SCI_GETINDICATORCURRENT), val = s(SCI_GETINDICATORVALUE);
     auto fill = [&](int ind, intptr_t pos, int value, intptr_t n)
@@ -246,7 +265,11 @@ void syncIndicators(const Sci& s, int mask, const std::vector<Span>& spans, intp
         }
         for (const auto& w : want)
             if (!(s(SCI_INDICATORVALUEAT, ind, w.first) == kOurValue && s(SCI_INDICATOREND, ind, w.first) >= w.second))
+            {
                 fill(ind, w.first, kOurValue, w.second - w.first);
+                if (fresh && w.second >= g_typedA && w.first <= g_typedB && g_fresh.size() + fresh->size() < kMaxFresh)
+                    fresh->push_back({ w.first, w.second, st, 0 });
+            }
     }
     s(SCI_SETINDICATORCURRENT, cur);
     s(SCI_SETINDICATORVALUE, val);
@@ -306,6 +329,38 @@ int variantFor(Doc& d, int base, int flags, intptr_t pos)
         return 0;
     }
     return v;
+}
+
+// Tokens that just took their colour as they were typed: they splash once finished (finishTyped)
+void typedColoured(const std::vector<Span>& fresh)
+{
+    if (!g_post || !g_typedSci) return;
+    const double now = nowMs();
+    for (const Span& sp : fresh) g_fresh.push_back({ g_typedSci, g_typedDoc, sp.style, sp.a, sp.b, now });
+    ::SetTimer(g_post, TIMER_SPLASH, 60, nullptr);
+}
+
+// The waiting tokens whose typing is over and that kept their colour splash; the rest wait or are dropped.
+void finishTyped()
+{
+    const double now = nowMs();
+    std::vector<PaintRun> runs;
+    HWND runsIn = nullptr;
+    for (auto it = g_fresh.begin(); it != g_fresh.end();)
+    {
+        const Fresh& f = *it;
+        if (!::IsWindow(f.sci) || docOf(f.sci) != f.doc) { it = g_fresh.erase(it); continue; }
+        const Sci s(f.sci);
+        const int ind = kIndicator[f.style];
+        if (s(SCI_INDICATORVALUEAT, ind, f.a) != kOurValue || s(SCI_INDICATOREND, ind, f.a) < f.b) { it = g_fresh.erase(it); continue; }
+        if (static_cast<intptr_t>(s(SCI_GETCURRENTPOS)) == f.b && now - f.t < kRestMs) { ++it; continue; }   // still being typed
+        if (runsIn && runsIn != f.sci) { ++it; continue; }   // another view's: on the next tick
+        runsIn = f.sci;
+        runs.push_back({ ind, f.a, f.b });
+        it = g_fresh.erase(it);
+    }
+    if (!runs.empty()) paintSplashRuns(runsIn, runs);
+    if (g_fresh.empty()) ::KillTimer(g_post, TIMER_SPLASH);
 }
 
 // ---- the IDocument the wrapped lexer sees ----------------------------------------------------------
@@ -470,10 +525,12 @@ public:
                     const intptr_t a = static_cast<intptr_t>(startPos), b = a + length;
                     if (!d.rules.empty())
                     {
-                        std::vector<Span> spans;
+                        std::vector<Span> spans, fresh;
                         findSpans(s, d, a, b, spans);
-                        syncIndicators(s, d.styleMask(), spans, a, b);
+                        const bool typed = _doc == g_typedDoc && nowMs() - g_typedAt < kTypedMs && paintSplashWantsTyped();
+                        syncIndicators(s, d.styleMask(), spans, a, b, typed ? &fresh : nullptr);
                         for (const Span& sp : spans) if (sp.flags) px.spans.push_back(sp);
+                        if (!fresh.empty()) typedColoured(fresh);
                     }
                     if (d.oneOff) oneOffSpans(s, a, b, px.spans);
                 }
@@ -825,6 +882,38 @@ bool sameText(const Rule& r, const std::wstring& t)
 
 bool isRealPath(const std::wstring& p) { return p.find(L'\\') != std::wstring::npos || p.find(L'/') != std::wstring::npos; }
 
+// Ctrl+B and Ctrl+I while a menu is open (a menu runs its own message loop, so accelerators never see them):
+// the key closes the menu and is remembered, for the code that opened it to act on once it is closed.
+class MenuKeys {
+public:
+    explicit MenuKeys(bool on)
+    {
+        s_pressed = 0;
+        if (on) _hook = ::SetWindowsHookExW(WH_MSGFILTER, filter, nullptr, ::GetCurrentThreadId());
+    }
+    ~MenuKeys() { if (_hook) ::UnhookWindowsHookEx(_hook); }
+    MenuKeys(const MenuKeys&) = delete;
+    MenuKeys& operator=(const MenuKeys&) = delete;
+    int pressed() const { return s_pressed; }
+
+private:
+    static LRESULT CALLBACK filter(int code, WPARAM w, LPARAM l)
+    {
+        const MSG* msg = reinterpret_cast<const MSG*>(l);
+        if (code == MSGF_MENU && msg && msg->message == WM_KEYDOWN && (::GetKeyState(VK_CONTROL) & 0x8000) &&
+            !(::GetKeyState(VK_MENU) & 0x8000) && !(::GetKeyState(VK_SHIFT) & 0x8000) && (msg->wParam == 'B' || msg->wParam == 'I'))
+        {
+            s_pressed = msg->wParam == 'B' ? F_BOLD : F_ITALIC;
+            ::EndMenu();
+            return TRUE;   // the menu doesn't see the key
+        }
+        return ::CallNextHookEx(nullptr, code, w, l);
+    }
+    static int s_pressed;
+    HHOOK _hook = nullptr;
+};
+int MenuKeys::s_pressed = 0;
+
 class TokenStyles : public Module, public MsgWindow {
 public:
     const wchar_t* key() const override { return L"TokenStyles"; }
@@ -909,6 +998,9 @@ public:
             }
         }
         g_docs.clear();
+        g_fresh.clear();
+        g_typedSci = nullptr;
+        if (g_post) ::KillTimer(g_post, TIMER_SPLASH);
         g_post = nullptr;
         if (s_mod == this) s_mod = nullptr;
         destroyMsgWindow();
@@ -919,6 +1011,17 @@ public:
     {
         switch (n->nmhdr.code)
         {
+        case SCN_MODIFIED:
+            // typed or pasted (not undone, not loaded): a token coloured in the lexing that follows was typed
+            if ((n->modificationType & (SC_MOD_INSERTTEXT | SC_MOD_DELETETEXT)) && (n->modificationType & SC_PERFORMED_USER))
+            {
+                g_typedSci = static_cast<HWND>(n->nmhdr.hwndFrom);
+                g_typedDoc = docOf(g_typedSci);
+                g_typedAt = nowMs();
+                g_typedA = static_cast<intptr_t>(n->position);
+                g_typedB = g_typedA + ((n->modificationType & SC_MOD_INSERTTEXT) ? static_cast<intptr_t>(n->length) : 0);
+            }
+            break;
         case NPPN_SHUTDOWN:
             _shutdown = true;
             break;
@@ -994,6 +1097,7 @@ protected:
                 return 0;
             }
             if (m == WM_TOK_DOC) { docWork(static_cast<sptr_t>(l)); return 0; }
+            if (m == WM_TIMER && w == TIMER_SPLASH) { finishTyped(); return 0; }
         }
         catch (...) { log(L"Live token styles: exception in message %u", m); }
         return MsgWindow::onMessage(m, w, l);
@@ -1518,8 +1622,8 @@ private:
         if (::GetMenuState(m, g_ids[CMD_ONE_BOLD], MF_BYCOMMAND) == static_cast<UINT>(-1))
         {
             ::AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-            ::AppendMenuW(m, MF_STRING, g_ids[CMD_ONE_BOLD], L"Bold");
-            ::AppendMenuW(m, MF_STRING, g_ids[CMD_ONE_ITALIC], L"Italic");
+            ::AppendMenuW(m, MF_STRING, g_ids[CMD_ONE_BOLD], L"Bold\tCtrl+B");
+            ::AppendMenuW(m, MF_STRING, g_ids[CMD_ONE_ITALIC], L"Italic\tCtrl+I");
         }
         const int f = oneOffAt(views.sci(views.current()));
         ::CheckMenuItem(m, g_ids[CMD_ONE_BOLD], MF_BYCOMMAND | ((f & F_BOLD) ? MF_CHECKED : MF_UNCHECKED));
@@ -1639,8 +1743,8 @@ private:
         ::AppendMenuW(m, MF_STRING | (usable ? 0 : MF_GRAYED) | (r && (r->flags & F_ITALIC) ? MF_CHECKED : 0), 11, L"&Italic");
         const int one = oneOffAt(h);
         const UINT oneOk = (usable && g_oneInd >= 0) ? 0 : MF_GRAYED;
-        ::AppendMenuW(m, MF_STRING | oneOk | ((one & F_BOLD) ? MF_CHECKED : 0), 14, L"Bold, this &one only");
-        ::AppendMenuW(m, MF_STRING | oneOk | ((one & F_ITALIC) ? MF_CHECKED : 0), 15, L"Italic, this o&ne only");
+        ::AppendMenuW(m, MF_STRING | oneOk | ((one & F_BOLD) ? MF_CHECKED : 0), 14, L"Bold, this &one only\tCtrl+B");
+        ::AppendMenuW(m, MF_STRING | oneOk | ((one & F_ITALIC) ? MF_CHECKED : 0), 15, L"Italic, this o&ne only\tCtrl+I");
         ::AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
         ::AppendMenuW(m, MF_STRING | (r ? 0 : MF_GRAYED), 12, L"&Clear this token");
         ::AppendMenuW(m, MF_STRING | (anyRules ? 0 : MF_GRAYED), 13, L"Clear &all tokens");
@@ -1655,7 +1759,13 @@ private:
         ++s_stats.menus;
         HWND owner = views.host(views.viewOf(h));
         ::SetForegroundWindow(owner);
-        const UINT cmd = static_cast<UINT>(::TrackPopupMenuEx(m, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RIGHTBUTTON, pt.x, pt.y, owner, nullptr));
+        UINT cmd = 0;
+        {
+            MenuKeys keys(g_oneInd >= 0 && usable);
+            cmd = static_cast<UINT>(::TrackPopupMenuEx(m, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RIGHTBUTTON, pt.x, pt.y, owner, nullptr));
+            if (keys.pressed() == F_BOLD) cmd = 14;
+            else if (keys.pressed() == F_ITALIC) cmd = 15;
+        }
         ::DestroyMenu(m);
         for (HBITMAP b : sw) if (b) ::DeleteObject(b);
         ::SetFocus(h);
@@ -1711,8 +1821,15 @@ private:
                 if (views.viewOf(reinterpret_cast<HWND>(w)) >= 0)
                 {
                     self->_editorMenu = true; self->_editorMenuSeen = false;
-                    LRESULT r = ::DefSubclassProc(h, m, w, l);
+                    int pressed = 0;
+                    LRESULT r = 0;
+                    {
+                        MenuKeys keys(g_oneInd >= 0);   // Ctrl+B / Ctrl+I while the menu is open
+                        r = ::DefSubclassProc(h, m, w, l);
+                        pressed = keys.pressed();
+                    }
                     self->_editorMenu = false;
+                    if (pressed) self->actOne(pressed);
                     return r;
                 }
                 break;

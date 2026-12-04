@@ -6,7 +6,7 @@
 // the user's choosing (kept in its own encoding and line endings). The note has no title bar: a thin
 // strip along its top moves it, the other edges and corners resize it. A small pin at the right of that
 // strip keeps the note where it is (it opens there next time); pinned, the same button sends it back to
-// the middle of the screen. Its editor gets the smooth caret, the falling letters, the copy flash and the
+// the middle of the screen. A gear beside the pin opens the quick note's page of KEX Settings. Its editor gets the smooth caret, the falling letters, the copy flash and the
 // editing motion, as the views do, and keeps the indentation of the line above when Enter is pressed.
 // With "Zoom in as it opens" on (off by default) the note grows from 94 % to its size as it fades in, on a
 // spring without bounce, and shrinks a little as it fades out: a picture of it on a click-through layered
@@ -33,7 +33,7 @@ const int HOTKEY_ID = 0x4B45;
 const UINT_PTR TIMER_FADE = 1, TIMER_SAVE = 2, TIMER_TAKEOVER = 3, TIMER_GLIDE = 4, TIMER_ZOOM = 5;
 const int FRAME96 = 7;                 // the edge around the text: the sides and bottom resize it
 const int TOP96 = 16;                  // the strip along the top: moves it, holds the grip and the pin
-const int PIN96 = 22;                  // the pin button's width
+const int PIN96 = 22;                  // the pin button's width (and the settings button's)
 const double GLIDE_RESPONSE_S = 0.32;  // the glide back to the middle: a spring without bounce
 const wchar_t* NOTE_CLASS = L"KexQuickNote";
 HotkeyStats s_stats;
@@ -153,7 +153,6 @@ public:
         destroyNote(true);
         zoomEnd();
         destroyMsgWindow();
-        if (_glyphFont) { ::DeleteObject(_glyphFont); _glyphFont = nullptr; _glyphPx = 0; }
     }
 
     bool registerKey()
@@ -402,7 +401,7 @@ private:
         HWND n = _note;
         if (!_closing && ::GetForegroundWindow() == n) handFocusOn();
         _note = nullptr; _sci = nullptr; _closing = false; _tip = nullptr;
-        _hover = _pressed = false;
+        _hover = _pressed = _gearHover = _gearPressed = false;
         s_stats.noteOpen = false;
         ::DestroyWindow(n);
     }
@@ -527,20 +526,37 @@ private:
             TOOLINFOW ti{ sizeof(ti) };
             ti.hwnd = _note; ti.uId = 1; ti.rect = pinRect();
             ::SendMessageW(_tip, TTM_NEWTOOLRECTW, 0, reinterpret_cast<LPARAM>(&ti));
+            ti.uId = 2; ti.rect = gearRect();
+            ::SendMessageW(_tip, TTM_NEWTOOLRECTW, 0, reinterpret_cast<LPARAM>(&ti));
         }
     }
 
     // ---- the pin: keep the note here / back to the middle ------------------------------------------
 
-    // its place: the right end of the top strip, short of the corner that resizes the note
-    RECT pinRect() const
+    // the settings button: the right end of the top strip, short of the corner that resizes the note
+    RECT gearRect() const
     {
         RECT rc{}; ::GetClientRect(_note, &rc);
         const int f = frame(), w = ::MulDiv(PIN96, dpiOf(_note), 96), right = rc.right - 2 * f - ::MulDiv(2, dpiOf(_note), 96);
         return RECT{ right - w, 0, right, topStrip() };
     }
 
+    // the pin: just left of it
+    RECT pinRect() const
+    {
+        const RECT g = gearRect();
+        return RECT{ g.left - (g.right - g.left), 0, g.left, g.bottom };
+    }
+
     bool inPin(POINT clientPt) const { const RECT r = pinRect(); return ::PtInRect(&r, clientPt) != FALSE; }
+    bool inGear(POINT clientPt) const { const RECT r = gearRect(); return ::PtInRect(&r, clientPt) != FALSE; }
+
+    // the gear: the quick note's settings, beside the note
+    void openNoteSettings()
+    {
+        ++s_stats.settingsOpened;
+        openSettingsBeside(PAGE_NOTE, _note);
+    }
 
     void makeTooltip()
     {
@@ -552,6 +568,9 @@ private:
         ti.hwnd = _note; ti.uId = 1; ti.rect = pinRect();
         _tipText = pinTip();
         ti.lpszText = const_cast<wchar_t*>(_tipText.c_str());
+        ::SendMessageW(_tip, TTM_ADDTOOLW, 0, reinterpret_cast<LPARAM>(&ti));
+        ti.uId = 2; ti.rect = gearRect();
+        ti.lpszText = const_cast<wchar_t*>(L"Quick note settings");
         ::SendMessageW(_tip, TTM_ADDTOOLW, 0, reinterpret_cast<LPARAM>(&ti));
     }
 
@@ -649,50 +668,48 @@ private:
         _glideT0 = -1;
     }
 
-    // the glyph fonts Windows has for its own pins (Windows 11, then Windows 10); none under Wine
-    HFONT glyphFont(int px)
+    // the settings button: Windows' own gear glyph (as its Settings app has), or a small gear drawn by hand
+    void paintGear(HDC dc, COLORREF back, COLORREF fore)
     {
-        if (_glyphFont && _glyphPx == px) return _glyphFont;
-        if (_glyphFont) ::DeleteObject(_glyphFont);
-        _glyphFont = nullptr;
-        _glyphPx = px;
-        for (const wchar_t* face : { L"Segoe Fluent Icons", L"Segoe MDL2 Assets" })
+        const RECT r = gearRect();
+        const int dpi = dpiOf(_note);
+        if (_gearHover || _gearPressed) paintPlate(dc, r, back, fore, _gearPressed, dpiOf(_note));
+        const COLORREF ink = mixColour(back, fore, _gearHover ? 0.85 : 0.45);
+        if (HFONT f = iconFont(::MulDiv(10, dpi, 96)))
         {
-            HFONT f = ::CreateFontW(-px, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                                    CLEARTYPE_QUALITY, DEFAULT_PITCH, face);
-            if (!f) continue;
-            HDC dc = ::GetDC(nullptr);
-            HGDIOBJ old = ::SelectObject(dc, f);
-            wchar_t got[LF_FACESIZE] = {};
-            ::GetTextFaceW(dc, LF_FACESIZE, got);
-            ::SelectObject(dc, old);
-            ::ReleaseDC(nullptr, dc);
-            if (!_wcsicmp(got, face)) { _glyphFont = f; break; }
-            ::DeleteObject(f);
+            const wchar_t glyph = 0xE713;   // Settings
+            HGDIOBJ of = ::SelectObject(dc, f);
+            ::SetBkMode(dc, TRANSPARENT);
+            ::SetTextColor(dc, ink);
+            RECT tr = r;
+            ::DrawTextW(dc, &glyph, 1, &tr, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+            ::SelectObject(dc, of);
+            return;
         }
-        return _glyphFont;
+        const int cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2, u = std::max(1, ::MulDiv(1, dpi, 96));
+        HPEN pen = ::CreatePen(PS_SOLID, u, ink);
+        HGDIOBJ op = ::SelectObject(dc, pen), ob = ::SelectObject(dc, ::GetStockObject(NULL_BRUSH));
+        ::Ellipse(dc, cx - 3 * u, cy - 3 * u, cx + 3 * u + 1, cy + 3 * u + 1);
+        for (int i = 0; i < 8; ++i)
+        {
+            const double a = i * 3.14159265358979 / 4;
+            ::MoveToEx(dc, cx + static_cast<int>(std::lround(3.5 * u * std::cos(a))), cy + static_cast<int>(std::lround(3.5 * u * std::sin(a))), nullptr);
+            ::LineTo(dc, cx + static_cast<int>(std::lround(5.5 * u * std::cos(a))), cy + static_cast<int>(std::lround(5.5 * u * std::sin(a))));
+        }
+        ::SelectObject(dc, op); ::SelectObject(dc, ob);
+        ::DeleteObject(pen);
     }
 
     void paintPin(HDC dc, COLORREF back, COLORREF fore)
     {
         const RECT r = pinRect();
         const int dpi = dpiOf(_note);
-        if (_hover || _pressed)
-        {
-            // a soft rounded plate under the pointer, as Windows' own small title-bar buttons have
-            HBRUSH hb = ::CreateSolidBrush(mixColour(back, fore, _pressed ? 0.18 : 0.10));
-            HPEN np = static_cast<HPEN>(::GetStockObject(NULL_PEN));
-            HGDIOBJ ob = ::SelectObject(dc, hb), op = ::SelectObject(dc, np);
-            const int rr = ::MulDiv(6, dpi, 96);
-            ::RoundRect(dc, r.left, r.top + ::MulDiv(1, dpi, 96), r.right + 1, r.bottom, rr, rr);
-            ::SelectObject(dc, ob); ::SelectObject(dc, op);
-            ::DeleteObject(hb);
-        }
+        if (_hover || _pressed) paintPlate(dc, r, back, fore, _pressed, dpiOf(_note));
         const COLORREF accent = mixColour(::GetSysColor(COLOR_HIGHLIGHT), fore, 0.15);
         const COLORREF ink = _remember ? (_hover ? fore : accent) : mixColour(back, fore, _hover ? 0.85 : 0.45);
         // pinned: a filled pin, which turns into "unpin" under the pointer; not pinned: an outline pin
         const wchar_t glyph = _remember ? (_hover ? 0xE77A : 0xE841) : 0xE718;
-        if (HFONT f = glyphFont(::MulDiv(10, dpi, 96)))
+        if (HFONT f = iconFont(::MulDiv(10, dpi, 96)))
         {
             HGDIOBJ of = ::SelectObject(dc, f);
             ::SetBkMode(dc, TRANSPARENT);
@@ -738,6 +755,7 @@ private:
         ::FillRect(mem, &g, gb);
         ::DeleteObject(gb);
         paintPin(mem, back, fore);
+        paintGear(mem, back, fore);
         ::BitBlt(dc, 0, 0, rc.right, rc.bottom, mem, 0, 0, SRCCOPY);
         ::SelectObject(mem, oldBmp);
         ::DeleteObject(bmp);
@@ -759,7 +777,7 @@ private:
         if (left) return HTLEFT;
         if (right) return HTRIGHT;
         if (bottom) return HTBOTTOM;
-        if (pt.y < t) return inPin(pt) ? HTCLIENT : HTCAPTION;
+        if (pt.y < t) return (inPin(pt) || inGear(pt)) ? HTCLIENT : HTCAPTION;
         return HTCLIENT;
     }
 
@@ -1060,11 +1078,17 @@ private:
         case WM_MOUSEMOVE:
         {
             const POINT pt{ static_cast<short>(LOWORD(l)), static_cast<short>(HIWORD(l)) };
-            const bool over = self->inPin(pt);
+            const bool over = self->inPin(pt), overGear = self->inGear(pt);
             if (over != self->_hover)
             {
                 self->_hover = over;
                 const RECT r = self->pinRect();
+                ::InvalidateRect(h, &r, FALSE);
+            }
+            if (overGear != self->_gearHover)
+            {
+                self->_gearHover = overGear;
+                const RECT r = self->gearRect();
                 ::InvalidateRect(h, &r, FALSE);
             }
             TRACKMOUSEEVENT tme{ sizeof(tme), TME_LEAVE, h, 0 };
@@ -1073,16 +1097,27 @@ private:
         }
         case WM_MOUSELEAVE:
             if (self->_hover && !self->_pressed) { self->_hover = false; const RECT r = self->pinRect(); ::InvalidateRect(h, &r, FALSE); }
+            if (self->_gearHover && !self->_gearPressed) { self->_gearHover = false; const RECT r = self->gearRect(); ::InvalidateRect(h, &r, FALSE); }
             return 0;
         case WM_LBUTTONDOWN:
         {
             const POINT pt{ static_cast<short>(LOWORD(l)), static_cast<short>(HIWORD(l)) };
             if (self->inPin(pt)) { self->_pressed = true; ::SetCapture(h); const RECT r = self->pinRect(); ::InvalidateRect(h, &r, FALSE); }
+            else if (self->inGear(pt)) { self->_gearPressed = true; ::SetCapture(h); const RECT r = self->gearRect(); ::InvalidateRect(h, &r, FALSE); }
             return 0;
         }
         case WM_LBUTTONUP:
         {
             const POINT pt{ static_cast<short>(LOWORD(l)), static_cast<short>(HIWORD(l)) };
+            if (self->_gearPressed)
+            {
+                self->_gearPressed = false;
+                ::ReleaseCapture();
+                self->_gearHover = self->inGear(pt);
+                const RECT r = self->gearRect(); ::InvalidateRect(h, &r, FALSE);
+                if (self->_gearHover) self->openNoteSettings();
+                return 0;
+            }
             if (!self->_pressed) return 0;
             self->_pressed = false;
             ::ReleaseCapture();
@@ -1093,7 +1128,7 @@ private:
             return 0;
         }
         case WM_CAPTURECHANGED:
-            if (self->_pressed && reinterpret_cast<HWND>(l) != h) { self->_pressed = false; ::InvalidateRect(h, nullptr, FALSE); }
+            if ((self->_pressed || self->_gearPressed) && reinterpret_cast<HWND>(l) != h) { self->_pressed = self->_gearPressed = false; ::InvalidateRect(h, nullptr, FALSE); }
             return 0;
         case WM_ENTERSIZEMOVE: self->stopGlide(); return 0;
         case WM_EXITSIZEMOVE:
@@ -1199,12 +1234,10 @@ private:
     int _alpha = 255, _alphaFrom = 0, _alphaTo = 255;
     double _fadeT0 = 0, _glideStretch = 1.0;   // the glide back to the middle: what its designed time is multiplied by
     int _fadeMs = kSpeedNoteFade.baseMs;
-    bool _hover = false, _pressed = false;
+    bool _hover = false, _pressed = false, _gearHover = false, _gearPressed = false;
     std::wstring _tipText;
     POINT _glideFrom{}, _glideTarget{};
     double _glideT0 = -1;
-    HFONT _glyphFont = nullptr;
-    int _glyphPx = 0;
 };
 
 QuickNote* s_mod = nullptr;

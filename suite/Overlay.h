@@ -1,6 +1,7 @@
 // Overlay.h - per-pixel-alpha layered windows and a tiny software sprite renderer.
 #pragma once
 #include "KexSuite.h"
+#include <cmath>
 
 namespace kex {
 
@@ -42,5 +43,27 @@ void drawSprite(Surface& s, const Sprite& sp, float cx, float cy, float angle, f
 
 // Anti-aliased (fractional-edge) rectangle fill, premultiplied "over".
 void fillRectF(Surface& s, float l, float t, float r, float b, COLORREF c, float alpha);
+
+// After GDI drew into part of a surface (it leaves the alpha byte alone): that part opaque again. Flushes GDI first.
+inline void makeOpaque(Surface& s, RECT r)
+{
+    const RECT all{ 0, 0, s.w, s.h };
+    if (!::IntersectRect(&r, &r, &all)) return;
+    ::GdiFlush();
+    for (LONG y = r.top; y < r.bottom; ++y)
+    {
+        uint32_t* row = s.px + static_cast<size_t>(y) * s.stride;
+        for (LONG x = r.left; x < r.right; ++x) row[x] |= 0xFF000000u;
+    }
+}
+
+// A critically damped spring from rest, settled (to 0.5 %) at u = 1: the glide of KEX's tab and view motions.
+inline double springOut(double u)
+{
+    if (u <= 0) return 0;
+    if (u >= 1) return 1;
+    const double k = 7.43;
+    return 1.0 - (1.0 + k * u) * std::exp(-k * u);
+}
 
 } // namespace kex

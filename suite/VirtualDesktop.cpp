@@ -122,6 +122,7 @@ private:
         ::RegCloseKey(k);
         return ok;
     }
+public:
     static bool readReg(const wchar_t* value, std::vector<BYTE>& out)
     {
         const std::wstring base = L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\";
@@ -131,6 +132,7 @@ private:
         wchar_t p[64]; swprintf(p, 64, L"SessionInfo\\%lu\\VirtualDesktops", sid);
         return readKey(HKEY_CURRENT_USER, base + p, value, out);                                // Windows 10
     }
+private:
     static bool registryCurrent(GUID* out)
     {
         std::vector<BYTE> b;
@@ -194,6 +196,21 @@ DesktopProvider* desktopProvider()
 {
     if (s_useFake) { if (!s_fake) s_fake = new FakeProvider(); return s_fake; }
     return createRealDesktopProvider();
+}
+
+// the desktops in Task View's order, as Explorer keeps them (Windows 11, or Windows 10 per logon session)
+std::vector<GUID> desktopOrder()
+{
+    std::vector<BYTE> b;
+    std::vector<GUID> out;
+    if (RealProvider::readReg(L"VirtualDesktopIDs", b))
+        for (size_t i = 0; i + sizeof(GUID) <= b.size(); i += sizeof(GUID))
+        {
+            GUID g;
+            memcpy(&g, &b[i], sizeof(GUID));
+            out.push_back(g);
+        }
+    return out;
 }
 
 void useFakeDesktops(bool on) { s_useFake = on; }

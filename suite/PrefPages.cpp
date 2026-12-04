@@ -80,6 +80,8 @@ const BoolField kBools[] = {
     { IDC_H_PLACE, M_HOTKEY, L"RememberPlace", 0 },
     { IDC_S_ANIM, M_SNAP, L"Animate", 1 },
     { IDC_S_LIFT, M_SNAP, L"LiftTab", 1 },
+    { IDC_S_RELEASE, M_SNAP, L"SwitchOnRelease", 1 },
+    { IDC_S_MORPH, M_SNAP, L"GlideViews", 1 },
     { IDC_J_ALL, M_KEYS, L"AlsoNotepadKeys", 1 },
     { IDC_G_MARGINS, M_GLASS, L"Margins", 1 },
     { IDC_G_SMOOTHMOVE, M_GLASS, L"SmoothMove", 1 },
@@ -89,6 +91,7 @@ const BoolField kBools[] = {
     { IDC_H_LETTERS, M_LETTERS, L"InQuickNote", 1 },
     { IDC_H_FLASH, M_FLASH, L"InQuickNote", 1 },
     { IDC_SW_REVERSE, M_SWIPE, L"Reverse", 0 },
+    { IDC_P_TYPED, M_SPLASH, L"TypedTokens", 1 },
     { IDC_H_ZOOM, M_HOTKEY, L"ZoomOpen", 0 },
     { IDC_M_NOTE, M_MOTION, L"InQuickNote", 1 },
     { IDC_M_ON0 + 0, M_MOTION, L"Cut", 1 },
@@ -124,9 +127,9 @@ const ComboField kCombos[] = {
     { IDC_G_EDGES, M_GLASS, L"Edges", 0, L"Smooth|Sharp" },
 };
 const int kEnable[M_COUNT] = { IDC_L_EN, IDC_C_EN, IDC_H_EN, IDC_T_EN, IDC_D_EN, IDC_S_EN, IDC_J_EN, IDC_G_EN, IDC_K_EN, IDC_E_EN, IDC_W_EN, IDC_P_EN, IDC_SW_EN,
-                              IDC_F_EN, IDC_GL_EN, IDC_M_EN };
+                              IDC_F_EN, IDC_GL_EN, IDC_M_EN, IDC_WC_EN, IDC_SF_EN };
 const int kStatus[M_COUNT] = { IDC_L_STATUS, IDC_C_STATUS, IDC_H_STATUS, IDC_T_STATUS, IDC_D_STATUS, IDC_S_STATUS, IDC_J_STATUS, IDC_G_STATUS, IDC_K_STATUS,
-                               IDC_E_STATUS, IDC_W_STATUS, IDC_P_STATUS, IDC_SW_STATUS, IDC_F_STATUS, IDC_GL_STATUS, IDC_M_STATUS };
+                               IDC_E_STATUS, IDC_W_STATUS, IDC_P_STATUS, IDC_SW_STATUS, IDC_F_STATUS, IDC_GL_STATUS, IDC_M_STATUS, IDC_WC_STATUS, IDC_SF_STATUS };
 
 bool has(HWND d, int id) { return ::GetDlgItem(d, id) != nullptr; }
 
@@ -535,7 +538,7 @@ int pageOfModule(int module)
     case M_LETTERS: case M_CARET: case M_KEYS: return PAGE_EDITING;
     case M_TABS: case M_SNAP: case M_SWIPE: return PAGE_TABS;
     case M_GLASS: return PAGE_WINDOWS;
-    case M_TOKENS: return PAGE_HIGHLIGHT;
+    case M_TOKENS: case M_WORDS: case M_FOLDER: return PAGE_HIGHLIGHT;
     case M_HOTKEY: return PAGE_NOTE;
     case M_FLASH: case M_SLIDE: case M_SPLASH: case M_TABFOLD: case M_GLINT: return PAGE_EFFECTS;
     case M_MOTION: return PAGE_MOTION;
@@ -565,6 +568,30 @@ void openSettings(int page)
     ::ShowWindow(g_dialog, SW_SHOW);
     ::SetForegroundWindow(g_dialog);
     ::SetFocus(::GetDlgItem(g_dialog, IDC_KEX_PAGELIST));
+}
+
+// The window on a page, opened from a window of KEX's own outside Notepad++ (the quick note's settings button):
+// it shows even with Notepad++ minimised or on another desktop, beside that window when there is room.
+void openSettingsBeside(int page, HWND anchor)
+{
+    openSettings(page);
+    if (!g_dialog || !anchor) return;
+    if (::IsIconic(npp._nppHandle) || isCloaked(npp._nppHandle))
+        ::SetWindowLongPtrW(g_dialog, GWLP_HWNDPARENT, 0);   // its owner can't be seen: it stands on its own
+    RECT a{}, d{};
+    ::GetWindowRect(anchor, &a);
+    ::GetWindowRect(g_dialog, &d);
+    MONITORINFO mi{ sizeof(mi) };
+    ::GetMonitorInfoW(::MonitorFromWindow(anchor, MONITOR_DEFAULTTONEAREST), &mi);
+    const RECT& wa = mi.rcWork;
+    const int w = d.right - d.left, h = d.bottom - d.top, gap = ::MulDiv(12, dpiOf(anchor), 96);
+    int x = a.right + gap;                                    // right of it, else left of it, else over its middle
+    if (x + w > wa.right) x = a.left - gap - w;
+    if (x < wa.left) x = a.left + (a.right - a.left - w) / 2;
+    const int y = std::clamp<int>(a.top, wa.top, std::max<int>(wa.top, wa.bottom - h));
+    x = std::clamp<int>(x, wa.left, std::max<int>(wa.left, wa.right - w));
+    ::SetWindowPos(g_dialog, HWND_TOP, x, y, 0, 0, SWP_NOSIZE | SWP_SHOWWINDOW);
+    ::SetForegroundWindow(g_dialog);
 }
 
 void settingsThemeChanged()

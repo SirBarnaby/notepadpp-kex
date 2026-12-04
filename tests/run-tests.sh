@@ -57,7 +57,7 @@ WINEPREFIX=$HOME/.wine-kexsuite wineboot -i >/dev/null 2>&1; WINEPREFIX=$HOME/.w
 mkdir -p "$OUT/suite"
 bash "$ROOT/suite/test/run-selftest.sh" "$NPP" "$OUT/suite" > "$OUT/suite/result.txt" 2>&1
 cp "$HOME/.wine-kexsuite/drive_c/kexsuite-test/selftest-log.txt" "$OUT/suite/log.txt" 2>/dev/null
-grep -a -E '^(FAIL|RESULT)' "$OUT/suite/result.txt"
+grep -a -E '^(FAIL-ALL|RESULT)' "$OUT/suite/result.txt"
 grep -aq '^RESULT [0-9]* passed, 0 failed' "$OUT/suite/result.txt"; PLUG=$?
 
 echo "core test: $([ $CORE = 0 ] && echo pass || echo FAIL)   suite self-test: $([ $PLUG = 0 ] && echo pass || echo FAIL)"

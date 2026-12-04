@@ -45,3 +45,5 @@ kill $XPID 2>/dev/null
 cp "$LOG" "$HERE/test/selftest-log.txt" 2>/dev/null
 cp "$NPP/kex.ini" "$HERE/test/selftest-kex.ini" 2>/dev/null
 grep -a -E '^(PASS|FAIL|SKIP|RESULT)' "$LOG" | tail -n 200
+# every failure, also those before the last 200 lines (the CI log shows these)
+grep -a -E '^FAIL' "$LOG" | sed 's/^/FAIL-ALL /'

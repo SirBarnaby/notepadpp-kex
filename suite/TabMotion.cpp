@@ -42,14 +42,6 @@ double s_freeze = -1;   // self-test: animations stop at this fraction
 
 double easeOutCubic(double t) { t = std::clamp(t, 0.0, 1.0); return 1.0 - (1.0 - t) * (1.0 - t) * (1.0 - t); }
 double easeInQuad(double t) { t = std::clamp(t, 0.0, 1.0); return t * t; }
-// a critically damped spring from rest, settled (to 0.5 %) at u = 1
-double springOut(double u)
-{
-    if (u <= 0) return 0;
-    if (u >= 1) return 1;
-    const double k = 7.43;
-    return 1.0 - (1.0 + k * u) * std::exp(-k * u);
-}
 double easeInOutCubic(double t)
 {
     t = std::clamp(t, 0.0, 1.0);
@@ -156,12 +148,7 @@ bool grab(HWND w, Surface& s, int width, int height)
     if (!dc) return false;
     ::BitBlt(s.dc, 0, 0, width, height, dc, 0, 0, SRCCOPY);
     ::ReleaseDC(w, dc);
-    ::GdiFlush();
-    for (int y = 0; y < height; ++y)
-    {
-        uint32_t* row = s.px + static_cast<size_t>(y) * s.stride;
-        for (int x = 0; x < width; ++x) row[x] |= 0xFF000000u;
-    }
+    makeOpaque(s, RECT{ 0, 0, width, height });
     return true;
 }
 

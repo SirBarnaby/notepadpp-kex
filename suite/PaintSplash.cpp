@@ -4,7 +4,8 @@
 // It answers every way of colouring text with Notepad++'s five token styles (Style All Occurrences of
 // Token, Style One Token, the KEX token menu): while one of those commands runs, the visible runs of
 // the five colour indicators are compared before and after, and only the runs that are new splash.
-// Tokens that get their colour while being typed (KEX live token styles) don't splash.
+// Tokens that get their colour while being typed (KEX live token styles) splash too, once they are finished
+// (TokenStyles.cpp says when): option TypedTokens.
 // Drawn by the shared effects renderer (Effects.h).
 #include "Effects.h"
 #include <cmath>
@@ -33,6 +34,7 @@ public:
     {
         _drops = std::max(0, std::min(24, settings.getInt(key(), L"DropsPerToken", 7)));
         _respectAnim = settings.getInt(key(), L"RespectSystemAnimationSetting", 1) != 0;
+        _typed = settings.getInt(key(), L"TypedTokens", 1) != 0;
         fx::setSpeed(fx::K_DROP, animSpeed(key(), kSpeedSplash));
     }
 
@@ -85,16 +87,39 @@ public:
         for (const Run& r : after)
             if (!_before.count(r)) fresh.push_back(r);
         _before.clear();
-        if (fresh.empty()) return;
-        ++_splashes;
-        _lastTokens = static_cast<int>(fresh.size());
-        if (_respectAnim && !fx::animationsOn()) return;
-        splash(s, fresh);
+        splashFresh(s, fresh);
     }
 
-    int _splashes = 0, _lastTokens = 0;
+    // runs coloured as they were typed: the visible ones splash
+    void typed(HWND s, const std::vector<PaintRun>& runs)
+    {
+        if (!_typed || !::IsWindow(s) || !::IsWindowVisible(s)) return;
+        std::set<Run> shown;
+        visibleRuns(s, shown);
+        std::vector<Run> fresh;
+        for (const PaintRun& r : runs)
+        {
+            const Run run{ r.indicator, r.a, r.b };
+            if (shown.count(run)) fresh.push_back(run);
+        }
+        if (splashFresh(s, fresh)) ++_typedSplashes;
+    }
+
+    bool wantsTyped() const { return _typed && (!_respectAnim || fx::animationsOn()); }
+
+    int _splashes = 0, _lastTokens = 0, _typedSplashes = 0;
 
 private:
+    // newly coloured runs splash (counted even when the animations are off)
+    bool splashFresh(HWND s, const std::vector<Run>& fresh)
+    {
+        if (fresh.empty()) return false;
+        ++_splashes;
+        _lastTokens = static_cast<int>(fresh.size());
+        if (!_respectAnim || fx::animationsOn()) splash(s, fresh);
+        return true;
+    }
+
     static void visibleRuns(HWND s, std::set<Run>& out)
     {
         const SciDirect ds(s);
@@ -203,7 +228,7 @@ private:
     }
 
     int _drops = 7;
-    bool _respectAnim = true;
+    bool _respectAnim = true, _typed = true;
     int _depth = 0;
     HWND _view = nullptr;
     LRESULT _doc = 0;
@@ -218,11 +243,13 @@ Module* createPaintSplash() { return new PaintSplash(); }
 
 void paintSplashBegin() { if (s_self) s_self->begin(); }
 void paintSplashEnd() { if (s_self) s_self->end(); }
+void paintSplashRuns(HWND sci, const std::vector<PaintRun>& runs) { if (s_self) s_self->typed(sci, runs); }
+bool paintSplashWantsTyped() { return s_self && s_self->wantsTyped(); }
 
 SplashStats splashStats()
 {
     SplashStats st;
-    if (s_self) { st.splashes = s_self->_splashes; st.lastTokens = s_self->_lastTokens; }
+    if (s_self) { st.splashes = s_self->_splashes; st.lastTokens = s_self->_lastTokens; st.typed = s_self->_typedSplashes; }
     const fx::Stats fs = fx::stats();
     st.live = fs.live[fx::K_DROP];
     st.spawned = fs.spawned[fx::K_DROP];
