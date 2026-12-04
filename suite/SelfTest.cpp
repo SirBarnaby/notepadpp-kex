@@ -2088,8 +2088,8 @@ void buildSteps()
         const int pins = hotkeyStats().pins;
         // what the click lands on (for the log when it misses)
         HWND under = ::WindowFromPoint(pc);
-        wchar_t underCls[64] = {}, underTitle[64] = {};
-        if (under) { ::GetClassNameW(under, underCls, 63); ::GetWindowTextW(::GetAncestor(under, GA_ROOT), underTitle, 63); }
+        wchar_t underCls[64] = {};
+        if (under) ::GetClassNameW(under, underCls, 63);
         // every visible top-level window over that point, top first (one may take the click though it lets WindowFromPoint through)
         static std::wstring s_over;
         s_over.clear();
@@ -2104,6 +2104,9 @@ void buildSteps()
             }
             return TRUE;
         }, 0);
+        // the pointer comes onto the pin first, as a hand does, and the note sees it there before the click
+        mouseTo(pc.x, pc.y);
+        pump(100);
         clickAt(pc.x, pc.y);
         waitFor([pins] { return hotkeyStats().pins != pins; }, 1500);   // letters may still be falling from Q14: the click can take a while
         pump(50);
