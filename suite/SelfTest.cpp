@@ -2086,12 +2086,19 @@ void buildSteps()
               L"the pin sits on the top strip at the right %ls: a button there (%d), the strip beside it still moves the note (%d)",
               rectStr(pin).c_str(), onPin, strip);
         const int pins = hotkeyStats().pins;
+        // what the click lands on (for the log when it misses)
+        HWND under = ::WindowFromPoint(pc);
+        wchar_t underCls[64] = {}, underTitle[64] = {};
+        if (under) { ::GetClassNameW(under, underCls, 63); ::GetWindowTextW(::GetAncestor(under, GA_ROOT), underTitle, 63); }
         clickAt(pc.x, pc.y);
         waitFor([pins] { return hotkeyStats().pins != pins; }, 1500);   // letters may still be falling from Q14: the click can take a while
         pump(50);
+        wchar_t focusCls[64] = {};
+        if (::GetFocus()) ::GetClassNameW(::GetFocus(), focusCls, 63);
         check(hotkeyStats().pins == pins + 1 && settings.getInt(k, L"RememberPlace", 0) == 1 && settings.getInt(k, L"X", 0) == 80 &&
               settings.getInt(k, L"Y", 0) == 70 && ::GetFocus() == quickNoteEditor(), L"Q19",
-              L"clicking the pin pins the note at 80,70 (\"Open where I left it\" on), the typing focus stays in the note");
+              L"clicking the pin pins the note at 80,70 (\"Open where I left it\" on), the typing focus stays in the note (pins +%d, under the pin: %ls in \"%ls\", focus %ls)",
+              hotkeyStats().pins - pins, underCls, underTitle, focusCls);
         return shot(L"quick-note-pinned");
     });
     add([] {
