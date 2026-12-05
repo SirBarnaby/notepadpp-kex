@@ -454,6 +454,16 @@ SwipeStats g_swipeBefore;
 // a two-finger swipe as Windows sends it: WM_MOUSEHWHEEL over the view (or its tab bar), in small steps.
 // units > 0 move toward the tab on the right with Windows' default touchpad setting (the content follows
 // the fingers, so the fingers moving right scroll left: a negative delta).
+// Windows' touchpad setting "Scrolling direction" (as TabSwipe.cpp reads it): by default fingers moving right send
+// a negative WM_MOUSEHWHEEL. -1 then, +1 where the user turned it round.
+int fingersRightSign()
+{
+    DWORD v = 0, size = sizeof(v);
+    if (::RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\PrecisionTouchPad", L"ScrollDirection",
+                       RRF_RT_REG_DWORD, nullptr, &v, &size) != ERROR_SUCCESS)
+        return -1;
+    return v == 0 ? -1 : 1;
+}
 void swipeBy(HWND target, int units, int step = 40, int gapMs = 4)
 {
     RECT r; ::GetWindowRect(target, &r);
@@ -462,7 +472,7 @@ void swipeBy(HWND target, int units, int step = 40, int gapMs = 4)
     {
         const int d = std::min(step, std::abs(units) - done);
         done += d;
-        const short delta = static_cast<short>(units > 0 ? -d : d);
+        const short delta = static_cast<short>((units > 0 ? d : -d) * fingersRightSign());
         ::SendMessageW(target, WM_MOUSEHWHEEL, MAKEWPARAM(0, static_cast<WORD>(delta)), MAKELPARAM(pt.x, pt.y));
         pump(gapMs);
     }
@@ -481,7 +491,7 @@ void swipeOverTab(int units)
     g_underTab = cls;
     for (int done = 0; done < std::abs(units); done += 40)
     {
-        const short delta = static_cast<short>(units > 0 ? -40 : 40);
+        const short delta = static_cast<short>((units > 0 ? 40 : -40) * fingersRightSign());
         ::SendMessageW(bar, WM_MOUSEHWHEEL, MAKEWPARAM(0, static_cast<WORD>(delta)), MAKELPARAM(pt.x, pt.y));
         pump(4);
     }
@@ -728,6 +738,17 @@ void mouseTo(int x, int y)
     in.mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE;
     ::SendInput(1, &in, sizeof(in));
 }
+// horizontal wheel input, as a touchpad's driver sends it for a sideways swipe: count messages of delta each
+void sendHWheel(int delta, int count, int gapMs)
+{
+    for (int i = 0; i < count; ++i)
+    {
+        INPUT in{}; in.type = INPUT_MOUSE; in.mi.dwFlags = MOUSEEVENTF_HWHEEL;
+        in.mi.mouseData = static_cast<DWORD>(delta);
+        ::SendInput(1, &in, sizeof(in));
+        pump(gapMs);
+    }
+}
 void mouseButton(bool down)
 {
     INPUT in{}; in.type = INPUT_MOUSE; in.mi.dwFlags = down ? MOUSEEVENTF_LEFTDOWN : MOUSEEVENTF_LEFTUP;
@@ -962,6 +983,7 @@ std::vector<int> stylesOf(HWND s)
 
 using StepAdder = std::function<void(std::function<int()>)>;   // adds one step
 void addRegressionSteps(const StepAdder& add);
+void addSwipeSteps(const StepAdder& add);
 void addMotionCostSteps(const StepAdder& add);
 
 // More tabs than the tab bar has room for: it shows its scroll arrows.
@@ -2595,206 +2617,7 @@ void buildSteps()
         focusEditor();
         return until([] { return !tabMotionStats().overlayShown && !slideStats(curSci()).active; }, 2000);
     });
-    // ---- touchpad tab swipe ---------------------------------------------------------------------
-    add([] {
-        setModuleEnabled(M_SWIPE, true, false);
-        check(modules[M_SWIPE]->isEnabled(), L"SW0", L"touchpad tab swipe on (touchpad reports %ls)",
-              swipeStats().rawRegistered ? L"registered" : L"not available here");
-        views.activate(0, 0);
-        focusEditor();
-        pump(300);
-        g_swipeIdx = views.currentIndex(0);
-        g_swipeBefore = swipeStats();
-        // two fingers down, half a swipe to the right
-        swipeTestFingers(2);
-        swipeBy(views.sci(0), 400);
-        settle(150);
-        return 100;
-    });
-    add([] {
-        HWND s = views.sci(0);
-        const SwipeStats st = swipeStats();
-        const SlideStats sl = slideStats(s);
-        check(st.holding && sl.active && std::fabs(sl.fraction - 0.5f) < 0.02f && views.currentIndex(0) == g_swipeIdx + 1 && st.lastDir == 1, L"SW1",
-              L"half a swipe: the tab on the right follows the fingers half way in (at %.2f, tab %d -> %d)", sl.fraction, g_swipeIdx, views.currentIndex(0));
-        return shot(L"tab-swipe-half-way");
-    });
-    add([] {
-        pump(450);   // the fingers rest on the pad: no wheel messages, the slide stays
-        const SlideStats sl = slideStats(views.sci(0));
-        check(swipeStats().holding && sl.active && std::fabs(sl.fraction - 0.5f) < 0.02f, L"SW2",
-              L"fingers resting: the slide holds where they left it (%.2f after 450 ms)", sl.fraction);
-        // back to 0.3, then let go: it still switches
-        swipeBy(views.sci(0), -160);
-        settle(150);   // and rest there
-        const float back = slideStats(views.sci(0)).fraction;
-        swipeTestFingers(0);
-        check(std::fabs(back - 0.3f) < 0.02f, L"SW3a", L"the slide follows the fingers back (%.2f)", back);
-        return until([] { return !swipeStats().active && !slideStats(views.sci(0)).active; }, 2000);
-    });
-    add([] {
-        const SwipeStats st = swipeStats();
-        const SlideStats sl = slideStats(views.sci(0));
-        check(g_untilOk && views.currentIndex(0) == g_swipeIdx + 1 && st.commits == g_swipeBefore.commits + 1 && st.cancels == g_swipeBefore.cancels
-              && std::fabs(sl.fraction - 1.0f) < 0.001f, L"SW3",
-              L"letting go part way never goes back: the tab on the right glides the rest of the way in (tab %d, last frame at %.2f, %d ms)",
-              views.currentIndex(0), sl.fraction, st.lastSettleMs);
-        check(st.lastSettleMs > 0 && st.lastSettleMs <= st.settleMs, L"SW3b", L"the rest of the way takes no longer than a whole swipe's time (%d of %d ms)",
-              st.lastSettleMs, st.settleMs);
-        // fingers that bring the slide all the way back before lifting: the tab stays as it was
-        swipeTestFingers(0);
-        pump(100);
-        g_swipeBefore = swipeStats();
-        swipeTestFingers(2);
-        swipeBy(views.sci(0), -320);
-        settle(40);
-        swipeBy(views.sci(0), 300);
-        settle(150);
-        swipeTestFingers(0);
-        return until([] { return !swipeStats().active && !slideStats(views.sci(0)).active; }, 2000);
-    });
-    add([] {
-        const SwipeStats st = swipeStats();
-        check(g_untilOk && views.currentIndex(0) == g_swipeIdx + 1 && st.cancels == g_swipeBefore.cancels + 1 && st.commits == g_swipeBefore.commits,
-              L"SW4", L"fingers that bring the slide back to the start and lift: the tab stays (tab %d;%ls)", views.currentIndex(0), st.trace.c_str());
-        // three quick flicks, each while the last still glides in: right, right, left
-        views.activate(0, 0);
-        pump(300);
-        g_swipeBefore = swipeStats();
-        const int units[] = { 80, 80, -80 };
-        for (int u : units)
-        {
-            swipeTestFingers(2);
-            swipeBy(views.sci(0), u, 40, 6);
-            swipeTestFingers(0);
-            pump(20);
-        }
-        return until([] { return !swipeStats().active && !slideStats(views.sci(0)).active; }, 2000);
-    });
-    add([] {
-        const SwipeStats st = swipeStats();
-        check(g_untilOk && views.currentIndex(0) == 1 && st.commits == g_swipeBefore.commits + 3 && st.cancels == g_swipeBefore.cancels, L"SW5",
-              L"three quick flicks, each before the last one lands: three switches, none held back (tab %d;%ls)", views.currentIndex(0), st.trace.c_str());
-        views.activate(0, 0);
-        pump(300);
-        // the first tab: there is nothing on the left
-        const SwipeStats before = swipeStats();
-        swipeTestFingers(2);
-        swipeBy(views.sci(0), -480);
-        const bool moved = slideStats(views.sci(0)).active;
-        swipeTestFingers(0);
-        pump(200);
-        check(!moved && views.currentIndex(0) == 0 && swipeStats().edges == before.edges + 1 && swipeStats().slides == before.slides, L"SW6",
-              L"swiping left on the first tab does nothing");
-        // no precision touchpad (an older driver): a pause is letting go, and it still switches from part way
-        swipeTestFingers(-1);
-        pump(300);
-        g_swipeBefore = swipeStats();
-        swipeBy(views.sci(0), 240, 40, 35);
-        return until([] { return !swipeStats().active && !slideStats(views.sci(0)).active; }, 2000);
-    });
-    add([] {
-        const SwipeStats st = swipeStats();
-        check(g_untilOk && views.currentIndex(0) == 1 && st.commits == g_swipeBefore.commits + 1 && st.cancels == g_swipeBefore.cancels, L"SW7",
-              L"without touchpad reports a pause a third of the way lets go, and the switch finishes (tab %d;%ls)", views.currentIndex(0), st.trace.c_str());
-        // a slow swipe, its wheel messages far apart but under the pause: one swipe, one tab
-        pump(300);
-        g_swipeBefore = swipeStats();
-        swipeBy(views.sci(0), 560, 40, 60);
-        return until([] { return !swipeStats().active && !slideStats(views.sci(0)).active; }, 3000);
-    });
-    add([] {
-        const SwipeStats st = swipeStats();
-        check(g_untilOk && views.currentIndex(0) == 2 && st.commits == g_swipeBefore.commits + 1, L"SW7b",
-              L"without touchpad reports a slow swipe moves one tab (tab %d;%ls)", views.currentIndex(0), st.trace.c_str());
-        // two quick swipes to the left, the second while the first glides in
-        pump(300);
-        g_swipeBefore = swipeStats();
-        swipeBy(views.sci(0), -160, 40, 8);
-        pump(200);
-        swipeBy(views.sci(0), -160, 40, 8);
-        return until([] { return !swipeStats().active && !slideStats(views.sci(0)).active; }, 2000);
-    });
-    add([] {
-        const SwipeStats st = swipeStats();
-        check(g_untilOk && views.currentIndex(0) == 0 && st.commits == g_swipeBefore.commits + 2, L"SW7c",
-              L"without touchpad reports two quick swipes move two tabs (tab %d;%ls)", views.currentIndex(0), st.trace.c_str());
-        // a mouse's tilt wheel: one notch, one tab
-        pump(300);
-        const SwipeStats before = swipeStats();
-        HWND s = views.sci(0);
-        RECT r; ::GetWindowRect(s, &r);
-        const LPARAM at = MAKELPARAM((r.left + r.right) / 2, (r.top + r.bottom) / 2);
-        ::SendMessageW(s, WM_MOUSEHWHEEL, MAKEWPARAM(0, WHEEL_DELTA), at);
-        pump(50);
-        check(views.currentIndex(0) == 1 && swipeStats().notches == before.notches + 1, L"SW8", L"tilt wheel right: the next tab at once (tab %d)", views.currentIndex(0));
-        // two quick tilts: two tabs
-        pump(150);
-        ::SendMessageW(s, WM_MOUSEHWHEEL, MAKEWPARAM(0, WHEEL_DELTA), at);
-        pump(150);
-        ::SendMessageW(s, WM_MOUSEHWHEEL, MAKEWPARAM(0, static_cast<WORD>(-WHEEL_DELTA)), at);
-        pump(50);
-        check(views.currentIndex(0) == 1 && swipeStats().notches == before.notches + 3, L"SW8b", L"two quick tilts, right and left: both count (tab %d)", views.currentIndex(0));
-        pump(300);
-        // a long line that scrolls sideways: the swipe scrolls it
-        nppMsg(NPPM_MENUCOMMAND, 0, IDM_FILE_NEW);
-        pump(150);
-        s = views.sci(0);
-        sci(s, SCI_SETWRAPMODE, SC_WRAP_NONE);
-        std::string line(3000, 'x');
-        sci(s, SCI_SETTEXT, 0, reinterpret_cast<LPARAM>(line.c_str()));
-        sci(s, SCI_GOTOPOS, 0);
-        sci(s, SCI_SETXOFFSET, 0);
-        settle(100);
-        g_swipeIdx = views.currentIndex(0);
-        g_swipeBefore = swipeStats();
-        swipeTestFingers(2);
-        swipeBy(s, -240);   // toward the left tab, which scrolls the text to the right
-        settle(60);
-        return 100;
-    });
-    add([] {
-        HWND s = views.sci(0);
-        const SwipeStats st = swipeStats();
-        const intptr_t x = sci(s, SCI_GETXOFFSET);
-        check(x > 0 && !slideStats(s).active && views.currentIndex(0) == g_swipeIdx && st.textScrolls == g_swipeBefore.textScrolls + 1, L"SW9",
-              L"where the line scrolls sideways the swipe scrolls it (x offset %d), no tab moves", static_cast<int>(x));
-        swipeTestFingers(0);
-        pump(300);
-        // over the tab bar it switches anyway
-        swipeTestFingers(2);
-        swipeOverTab(-560);
-        swipeTestFingers(0);
-        return until([] { return !swipeStats().active && !slideStats(views.sci(0)).active; }, 2000);
-    });
-    add([] {
-        check(g_untilOk && views.currentIndex(0) == g_swipeIdx - 1 && swipeStats().commits == g_swipeBefore.commits + 1, L"SW10",
-              L"over the tab bar the swipe switches tabs even where the line could scroll (tab %d from %d, under the pointer: %ls;%ls)", views.currentIndex(0), g_swipeIdx, g_underTab.c_str(), swipeStats().trace.c_str());
-        // the new tab goes again
-        views.activate(0, g_swipeIdx);
-        pump(100);
-        HWND s = views.sci(0);
-        sci(s, SCI_SETTEXT, 0, reinterpret_cast<LPARAM>(""));
-        sci(s, SCI_EMPTYUNDOBUFFER);
-        sci(s, SCI_SETSAVEPOINT);
-        nppMsg(NPPM_MENUCOMMAND, 0, IDM_FILE_CLOSE);
-        pump(200);
-        // off: a swipe does what Notepad++ does without KEX
-        setModuleEnabled(M_SWIPE, false, false);
-        views.activate(0, 0);
-        pump(100);
-        const SwipeStats before = swipeStats();
-        swipeTestFingers(2);
-        swipeBy(views.sci(0), 560);
-        pump(300);
-        check(views.currentIndex(0) == 0 && !slideStats(views.sci(0)).active && swipeStats().gestures == before.gestures, L"SW11",
-              L"touchpad tab swipe off: swiping does not switch tabs");
-        setModuleEnabled(M_SWIPE, true, false);
-        swipeTestFingers(-1);
-        switchTo(L"a.cpp");
-        focusEditor();
-        return 200;
-    });
+    addSwipeSteps(add);
     add([] {
         // copy: the selection flashes once
         HWND s = curSci();
@@ -4454,6 +4277,244 @@ void addOwnSpeedSteps(const StepAdder& add)
 
 // Motions that did not play on the user's PC (round 11): a line moved past or as a wrapped line, a tab closed and
 // opened with the tab bar showing its scroll arrows, and the quick note opening where it was left.
+// The touchpad tab swipe. Run alone with KexSuite_only=swipe (on Windows too, where the views draw as they do
+// there): needs a.cpp and at least three tabs in the first view.
+void addSwipeSteps(const StepAdder& add)
+{
+    // ---- touchpad tab swipe ---------------------------------------------------------------------
+    add([] {
+        setModuleEnabled(M_SWIPE, true, false);
+        check(modules[M_SWIPE]->isEnabled(), L"SW0", L"touchpad tab swipe on (touchpad reports %ls)",
+              swipeStats().rawRegistered ? L"registered" : L"not available here");
+        views.activate(0, 0);
+        focusEditor();
+        pump(300);
+        g_swipeIdx = views.currentIndex(0);
+        g_swipeBefore = swipeStats();
+        // two fingers down, half a swipe to the right
+        swipeTestFingers(2);
+        swipeBy(views.sci(0), 400);
+        settle(150);
+        return 100;
+    });
+    add([] {
+        HWND s = views.sci(0);
+        const SwipeStats st = swipeStats();
+        const SlideStats sl = slideStats(s);
+        check(st.holding && sl.active && std::fabs(sl.fraction - 0.5f) < 0.02f && views.currentIndex(0) == g_swipeIdx + 1 && st.lastDir == 1, L"SW1",
+              L"half a swipe: the tab on the right follows the fingers half way in (at %.2f, tab %d -> %d)", sl.fraction, g_swipeIdx, views.currentIndex(0));
+        return shot(L"tab-swipe-half-way");
+    });
+    add([] {
+        pump(450);   // the fingers rest on the pad: no wheel messages, the slide stays
+        const SlideStats sl = slideStats(views.sci(0));
+        check(swipeStats().holding && sl.active && std::fabs(sl.fraction - 0.5f) < 0.02f, L"SW2",
+              L"fingers resting: the slide holds where they left it (%.2f after 450 ms)", sl.fraction);
+        // back to 0.3, then let go: it still switches
+        swipeBy(views.sci(0), -160);
+        settle(150);   // and rest there
+        const float back = slideStats(views.sci(0)).fraction;
+        swipeTestFingers(0);
+        check(std::fabs(back - 0.3f) < 0.02f, L"SW3a", L"the slide follows the fingers back (%.2f)", back);
+        return until([] { return !swipeStats().active && !slideStats(views.sci(0)).active; }, 2000);
+    });
+    add([] {
+        const SwipeStats st = swipeStats();
+        const SlideStats sl = slideStats(views.sci(0));
+        check(g_untilOk && views.currentIndex(0) == g_swipeIdx + 1 && st.commits == g_swipeBefore.commits + 1 && st.cancels == g_swipeBefore.cancels
+              && std::fabs(sl.fraction - 1.0f) < 0.001f, L"SW3",
+              L"letting go part way never goes back: the tab on the right glides the rest of the way in (tab %d, last frame at %.2f, %d ms)",
+              views.currentIndex(0), sl.fraction, st.lastSettleMs);
+        check(st.lastSettleMs > 0 && st.lastSettleMs <= st.settleMs, L"SW3b", L"the rest of the way takes no longer than a whole swipe's time (%d of %d ms)",
+              st.lastSettleMs, st.settleMs);
+        // fingers that bring the slide all the way back before lifting: the tab stays as it was
+        swipeTestFingers(0);
+        pump(100);
+        g_swipeBefore = swipeStats();
+        swipeTestFingers(2);
+        swipeBy(views.sci(0), -320);
+        settle(40);
+        swipeBy(views.sci(0), 300);
+        settle(150);
+        swipeTestFingers(0);
+        return until([] { return !swipeStats().active && !slideStats(views.sci(0)).active; }, 2000);
+    });
+    add([] {
+        const SwipeStats st = swipeStats();
+        check(g_untilOk && views.currentIndex(0) == g_swipeIdx + 1 && st.cancels == g_swipeBefore.cancels + 1 && st.commits == g_swipeBefore.commits,
+              L"SW4", L"fingers that bring the slide back to the start and lift: the tab stays (tab %d;%ls)", views.currentIndex(0), st.trace.c_str());
+        // three quick flicks, each while the last still glides in: right, right, left
+        views.activate(0, 0);
+        pump(300);
+        g_swipeBefore = swipeStats();
+        const int units[] = { 80, 80, -80 };
+        for (int u : units)
+        {
+            swipeTestFingers(2);
+            swipeBy(views.sci(0), u, 40, 6);
+            swipeTestFingers(0);
+            pump(20);
+        }
+        return until([] { return !swipeStats().active && !slideStats(views.sci(0)).active; }, 2000);
+    });
+    add([] {
+        const SwipeStats st = swipeStats();
+        check(g_untilOk && views.currentIndex(0) == 1 && st.commits == g_swipeBefore.commits + 3 && st.cancels == g_swipeBefore.cancels, L"SW5",
+              L"three quick flicks, each before the last one lands: three switches, none held back (tab %d;%ls)", views.currentIndex(0), st.trace.c_str());
+        views.activate(0, 0);
+        pump(300);
+        // the first tab: there is nothing on the left
+        const SwipeStats before = swipeStats();
+        swipeTestFingers(2);
+        swipeBy(views.sci(0), -480);
+        const bool moved = slideStats(views.sci(0)).active;
+        swipeTestFingers(0);
+        pump(200);
+        check(!moved && views.currentIndex(0) == 0 && swipeStats().edges == before.edges + 1 && swipeStats().slides == before.slides, L"SW6",
+              L"swiping left on the first tab does nothing");
+        // no precision touchpad (an older driver): a pause is letting go, and it still switches from part way
+        swipeTestFingers(-1);
+        pump(300);
+        g_swipeBefore = swipeStats();
+        swipeBy(views.sci(0), 240, 40, 35);
+        return until([] { return !swipeStats().active && !slideStats(views.sci(0)).active; }, 2000);
+    });
+    add([] {
+        const SwipeStats st = swipeStats();
+        check(g_untilOk && views.currentIndex(0) == 1 && st.commits == g_swipeBefore.commits + 1 && st.cancels == g_swipeBefore.cancels, L"SW7",
+              L"without touchpad reports a pause a third of the way lets go, and the switch finishes (tab %d;%ls)", views.currentIndex(0), st.trace.c_str());
+        // a slow swipe, its wheel messages far apart but under the pause: one swipe, one tab
+        pump(300);
+        g_swipeBefore = swipeStats();
+        swipeBy(views.sci(0), 560, 40, 60);
+        return until([] { return !swipeStats().active && !slideStats(views.sci(0)).active; }, 3000);
+    });
+    add([] {
+        const SwipeStats st = swipeStats();
+        check(g_untilOk && views.currentIndex(0) == 2 && st.commits == g_swipeBefore.commits + 1, L"SW7b",
+              L"without touchpad reports a slow swipe moves one tab (tab %d;%ls)", views.currentIndex(0), st.trace.c_str());
+        // two quick swipes to the left, the second while the first glides in
+        pump(300);
+        g_swipeBefore = swipeStats();
+        swipeBy(views.sci(0), -160, 40, 8);
+        pump(200);
+        swipeBy(views.sci(0), -160, 40, 8);
+        return until([] { return !swipeStats().active && !slideStats(views.sci(0)).active; }, 2000);
+    });
+    add([] {
+        const SwipeStats st = swipeStats();
+        check(g_untilOk && views.currentIndex(0) == 0 && st.commits == g_swipeBefore.commits + 2, L"SW7c",
+              L"without touchpad reports two quick swipes move two tabs (tab %d;%ls)", views.currentIndex(0), st.trace.c_str());
+        // a mouse's tilt wheel: one notch, one tab
+        pump(300);
+        const SwipeStats before = swipeStats();
+        HWND s = views.sci(0);
+        RECT r; ::GetWindowRect(s, &r);
+        const LPARAM at = MAKELPARAM((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+        ::SendMessageW(s, WM_MOUSEHWHEEL, MAKEWPARAM(0, WHEEL_DELTA), at);
+        pump(50);
+        check(views.currentIndex(0) == 1 && swipeStats().notches == before.notches + 1, L"SW8", L"tilt wheel right: the next tab at once (tab %d)", views.currentIndex(0));
+        // two quick tilts: two tabs
+        pump(150);
+        ::SendMessageW(s, WM_MOUSEHWHEEL, MAKEWPARAM(0, WHEEL_DELTA), at);
+        pump(150);
+        ::SendMessageW(s, WM_MOUSEHWHEEL, MAKEWPARAM(0, static_cast<WORD>(-WHEEL_DELTA)), at);
+        pump(50);
+        check(views.currentIndex(0) == 1 && swipeStats().notches == before.notches + 3, L"SW8b", L"two quick tilts, right and left: both count (tab %d)", views.currentIndex(0));
+        pump(300);
+        // a long line that scrolls sideways: the swipe scrolls it
+        nppMsg(NPPM_MENUCOMMAND, 0, IDM_FILE_NEW);
+        pump(150);
+        s = views.sci(0);
+        sci(s, SCI_SETWRAPMODE, SC_WRAP_NONE);
+        std::string line(3000, 'x');
+        sci(s, SCI_SETTEXT, 0, reinterpret_cast<LPARAM>(line.c_str()));
+        sci(s, SCI_GOTOPOS, 0);
+        sci(s, SCI_SETXOFFSET, 0);
+        settle(100);
+        g_swipeIdx = views.currentIndex(0);
+        g_swipeBefore = swipeStats();
+        swipeTestFingers(2);
+        swipeBy(s, -240);   // toward the left tab, which scrolls the text to the right
+        settle(60);
+        return 100;
+    });
+    add([] {
+        HWND s = views.sci(0);
+        const SwipeStats st = swipeStats();
+        const intptr_t x = sci(s, SCI_GETXOFFSET);
+        check(x > 0 && !slideStats(s).active && views.currentIndex(0) == g_swipeIdx && st.textScrolls == g_swipeBefore.textScrolls + 1, L"SW9",
+              L"where the line scrolls sideways the swipe scrolls it (x offset %d), no tab moves", static_cast<int>(x));
+        swipeTestFingers(0);
+        pump(300);
+        // over the tab bar it switches anyway
+        swipeTestFingers(2);
+        swipeOverTab(-560);
+        swipeTestFingers(0);
+        return until([] { return !swipeStats().active && !slideStats(views.sci(0)).active; }, 2000);
+    });
+    add([] {
+        check(g_untilOk && views.currentIndex(0) == g_swipeIdx - 1 && swipeStats().commits == g_swipeBefore.commits + 1, L"SW10",
+              L"over the tab bar the swipe switches tabs even where the line could scroll (tab %d from %d, under the pointer: %ls;%ls)", views.currentIndex(0), g_swipeIdx, g_underTab.c_str(), swipeStats().trace.c_str());
+        // the new tab goes again
+        views.activate(0, g_swipeIdx);
+        pump(100);
+        HWND s = views.sci(0);
+        sci(s, SCI_SETTEXT, 0, reinterpret_cast<LPARAM>(""));
+        sci(s, SCI_EMPTYUNDOBUFFER);
+        sci(s, SCI_SETSAVEPOINT);
+        nppMsg(NPPM_MENUCOMMAND, 0, IDM_FILE_CLOSE);
+        pump(200);
+        // off: a swipe does what Notepad++ does without KEX
+        setModuleEnabled(M_SWIPE, false, false);
+        views.activate(0, 0);
+        pump(100);
+        const SwipeStats before = swipeStats();
+        swipeTestFingers(2);
+        swipeBy(views.sci(0), 560);
+        pump(300);
+        check(views.currentIndex(0) == 0 && !slideStats(views.sci(0)).active && swipeStats().gestures == before.gestures, L"SW11",
+              L"touchpad tab swipe off: swiping does not switch tabs");
+        setModuleEnabled(M_SWIPE, true, false);
+        swipeTestFingers(-1);
+        switchTo(L"a.cpp");
+        focusEditor();
+        return 200;
+    });
+    // The same through Windows' own input: wheel messages sent as input under the pointer, the way a touchpad's
+    // driver sends them (Notepad++ hands them to the window under the pointer), with no touchpad reports.
+    add([] {
+        views.activate(0, 0);
+        focusEditor();
+        pump(300);
+        RECT r; ::GetWindowRect(views.sci(0), &r);
+        mouseTo((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+        pump(100);
+        g_swipeBefore = swipeStats();
+        sendHWheel(40 * fingersRightSign(), 6, 10);   // fingers right, a little over a quarter of a swipe
+        return until([] { return !swipeStats().active && !slideStats(views.sci(0)).active; }, 2000);
+    });
+    add([] {
+        const SwipeStats st = swipeStats();
+        check(g_untilOk && views.currentIndex(0) == 1 && st.commits == g_swipeBefore.commits + 1, L"SW12",
+              L"a swipe through Windows' input switches to the next tab (tab %d;%ls)", views.currentIndex(0), st.trace.c_str());
+        // two quick ones, the second while the first glides in
+        g_swipeBefore = swipeStats();
+        sendHWheel(40 * fingersRightSign(), 4, 8);
+        pump(200);
+        sendHWheel(40 * fingersRightSign(), 4, 8);
+        return until([] { return !swipeStats().active && !slideStats(views.sci(0)).active; }, 2000);
+    });
+    add([] {
+        const SwipeStats st = swipeStats();
+        check(g_untilOk && views.currentIndex(0) == 3 && st.commits == g_swipeBefore.commits + 2, L"SW12b",
+              L"two quick swipes through Windows' input: two tabs on (tab %d;%ls)", views.currentIndex(0), st.trace.c_str());
+        switchTo(L"a.cpp");
+        focusEditor();
+        return 200;
+    });
+}
+
 void addRegressionSteps(const StepAdder& add)
 {
     add([] {
@@ -5499,6 +5560,22 @@ void selfTestStart(const std::wstring& args)
         const size_t e = args.find(L';', demo);
         g_demoScenes = args.substr(demo + 14, e == std::wstring::npos ? std::wstring::npos : e - demo - 14);
         addDemoSteps([](std::function<int()> f) { g_steps.push_back(std::move(f)); });
+    }
+    else if (args.find(L"KexSuite_only=swipe") != std::wstring::npos)
+    {
+        // just the touchpad swipe, in four files of its own
+        auto add = [](std::function<int()> f) { g_steps.push_back(std::move(f)); };
+        add([] {
+            ::MoveWindow(npp._nppHandle, 20, 16, 960, 660, TRUE);
+            writeFile(path(L"a.cpp"), kCpp);
+            writeFile(path(L"b.py"), "# Python sample\r\nprint('KEX')\r\n");
+            writeFile(path(L"c.txt"), "c.txt - plain text\r\nsecond line of c\r\n");
+            writeFile(path(L"d.txt"), "d.txt - plain text\r\nanother file\r\n");
+            for (const wchar_t* f : { L"a.cpp", L"b.py", L"c.txt", L"d.txt" }) open(f);
+            return 500;
+        });
+        addSwipeSteps(add);
+        add([] { swipeTestFingers(-1); tlog(L"RESULT %d passed, %d failed", g_pass, g_fail); tlog(L"DONE"); g_done = true; return 0; });
     }
     else if (args.find(L"KexSuite_only=") != std::wstring::npos)
     {
