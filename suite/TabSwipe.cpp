@@ -1,8 +1,9 @@
 // TabSwipe.cpp - "Touchpad tab swipe": two fingers swiped sideways on the touchpad move to the tab beside
-// the current one, the way four fingers move between Windows 10's desktops: once the fingers have gone a short
-// way sideways the tab beside slides all the way in at its own quick pace. Stopping half way, or going back,
-// never undoes it; one swipe is one tab, and the next swipe (even while this one still slides) is the next, however
-// quickly the swipes come: there is no wait between them.
+// the current one, the way four fingers move between Windows' desktops. The documents follow the fingers:
+// half a swipe shows half of the tab beside, and resting the fingers holds it there. Letting go always finishes
+// the switch, wherever the fingers stopped; only fingers that bring it (or throw it) back to where it started
+// leave the old tab. One swipe is one tab, and the next swipe starts the moment the fingers come down again,
+// even while the last one is still sliding into place: quick swipes are never held back.
 //
 // Windows turns a two-finger sideways swipe into WM_MOUSEHWHEEL for the window under the pointer; the
 // suite takes those from the views and their tab bars. Where the text itself can scroll sideways (a long
@@ -10,13 +11,13 @@
 // their back and forward swipe; over the tab bar it always switches. Whether the fingers are still on the
 // pad comes from the precision touchpad itself (raw input, HID digitizer page): wheel messages stop when
 // the fingers stop moving, the touchpad's reports only when they are lifted. Without a precision touchpad
-// (an older touchpad driver, or Wine) a pause in the wheel messages counts as letting go, and a short gap after a
-// swipe as the next one. A mouse's tilt wheel (whole notches) moves one tab per tilt.
+// (an older touchpad driver, or Wine) a pause in the wheel messages counts as letting go, and the wheel messages
+// after it are the next swipe. A mouse's tilt wheel (whole notches) moves one tab per tilt.
 //
 // The picture is Scintilla's tab slide held by hand (SCI_KEX_SLIDE with no length, then SCI_KEX_SLIDEPOS,
-// KexScintilla.h): the tab beside is really activated when the swipe switches, so the tab bar and the title show
-// it at once, and the view slides from the old document to the new one on an ease-out cubic, quicker when the
-// fingers went faster. Held by hand so that fingers put down for the next swipe can finish it on the spot.
+// KexScintilla.h): the tab beside is really activated when the swipe starts, so the tab bar and the title show
+// it at once, and the view shows both documents at whatever position the fingers give it. After letting go the
+// rest of the way is a glide that leaves at the fingers' speed and eases to rest, never a jump.
 #include "KexSuite.h"
 #include "KexScintilla.h"
 #include <hidusage.h>
@@ -33,10 +34,10 @@ const UINT TICK_MS = 10;
 const double QUIET_MS = 140;       // no touchpad: no wheel message for this long is letting go
 const double SILENT_MS = 250;      // the touchpad sent nothing for this long: no fingers on it
 const double LOCK_MS = 260;        // after a swipe, wheel messages (its last ones, inertia) do nothing for this long
-const double NEXT_SWIPE_MS = 60;   // no touchpad: a gap this long in the wheel messages is the hand coming back for the next swipe
-const DWORD LIFT_GAP_MS = 80;      // the touchpad reports all the time fingers are on it: a gap this long is a lift
-const double TRIGGER = 0.06;       // of a whole swipe: this far sideways switches, and the slide plays to the end
-const double MIN_SETTLE = 0.5;     // a fast flick plays the slide in no less than this share of its time
+const double DEADZONE = 0.04;      // of a whole swipe, before the tab beside starts to come in
+const double BACK_AT = 0.06;       // letting go with the slide (or where its momentum takes it) under this: the old tab stays
+const double MOMENTUM_S = 0.18;    // how far the slide would still go: its speed times this
+const double FLICK_BACK = 0.8;     // whole swipes a second back toward the start: a throw back, not fingers coming to rest
 const double FULL_SWIPE = 800;     // wheel units (WHEEL_DELTA = 120) of a whole swipe at 100 % sensitivity
 const UINT_PTR kSubclassId = 0x4B455357;   // 'KESW'
 const USAGE kPageDigitizer = 0x0D, kUsageTouchPad = 0x05, kUsageTip = 0x42, kUsageContactCount = 0x54;
@@ -72,20 +73,14 @@ public:
         }
         _devices.clear();
         _lastReport = 0;
-        _lastReportAt = 0;
         _fingers = 0;
     }
 
     bool registered() const { return _registered; }
 
     // fingers on the pad: -1 when no precision touchpad has reported anything (the wheel is all there is)
-    int fingers(double now) const
-    {
-        if (_fake >= 0) return _fake;
-        if (_lastReport <= 0) return -1;
-        if (now - _lastReport > SILENT_MS) return 0;
-        return _fingers;
-    }
+    int fingers(double now) const { return _fake >= 0 ? _fake : padFingers(now); }
+    double sinceReport(double now) const { return _lastReport > 0 ? now - _lastReport : -1; }
     int touches() const { return _touches; }   // how many times two or more fingers went down
     void fake(int n)
     {
@@ -110,23 +105,25 @@ public:
         Device* d = device(ri->header.hDevice);
         if (!d) return false;
         const int first = fingers(nowMs());
-        // a gap in the reports (by when they came in, not when a busy Notepad++ got to them): the fingers were lifted
-        // in between, even if the touchpad's last report before it didn't say so
-        const DWORD at = static_cast<DWORD>(::GetMessageTime());
-        if (_lastReportAt && at - _lastReportAt > LIFT_GAP_MS) _fingers = 0;
-        _lastReportAt = at;
         const BYTE* report = ri->data.hid.bRawData;
         for (DWORD i = 0; i < ri->data.hid.dwCount; ++i, report += ri->data.hid.dwSizeHid)
         {
-            // report by report, so that a lift and the next touch in one batch still count as a new touch
-            const int before = _lastReport > 0 ? _fingers : 0;
+            // report by report, so that a lift and the next touch read together still count as a new touch
+            const int before = padFingers(nowMs());
             readReport(*d, const_cast<PCHAR>(reinterpret_cast<const char*>(report)), ri->data.hid.dwSizeHid);
-            if (_fingers >= 2 && before < 2) ++_touches;
+            if (padFingers(nowMs()) >= 2 && before < 2) ++_touches;
         }
         return fingers(nowMs()) != first;
     }
 
 private:
+    int padFingers(double now) const
+    {
+        if (_lastReport <= 0) return -1;
+        if (now - _lastReport > SILENT_MS) return 0;   // the touchpad went quiet: its fingers were lifted
+        return _fingers;
+    }
+
     struct Device {
         std::vector<BYTE> pp;               // the device's preparsed report descriptor
         std::vector<USHORT> contacts;       // the link collections that hold a contact (a tip switch each)
@@ -201,11 +198,7 @@ private:
             d.frameTips += tips;
             d.frameSlots += static_cast<ULONG>(d.contacts.size());
         }
-        else
-        {
-            _fingers = static_cast<int>(tips);   // a report on its own with no count (some send the lift so)
-            return;
-        }
+        else return;
         if (d.frameSlots >= d.frameCount)
         {
             _fingers = static_cast<int>(d.frameTips);
@@ -221,7 +214,6 @@ private:
     std::vector<BYTE> _buf;
     bool _registered = false;
     double _lastReport = 0;
-    DWORD _lastReportAt = 0;
     int _fingers = 0, _touches = 0, _fake = -1;
 };
 
@@ -308,7 +300,8 @@ public:
             _slideOk = ::SendMessageW(view, SCI_KEX_SLIDE, static_cast<WPARAM>(_dir), 0) != 0;
             return true;
         }
-        if (view == _sci && _state == St::settling)
+        if (view == _quietSci) return true;   // sliding back: the view keeps showing the old picture
+        if (view == _sci && (_state == St::swiping || _state == St::settling))
         {
             // something else switches tabs in the middle of a swipe (a key, a click): the swipe gives way
             ::SendMessageW(view, SCI_KEX_SLIDE, 0, 0);
@@ -319,7 +312,8 @@ public:
     }
 
     TouchPad _pad;
-    bool busy() const { return _state == St::pending || _state == St::settling; }
+    bool busy() const { return _state == St::pending || _state == St::swiping || _state == St::settling; }
+    bool holding() const { return _state == St::swiping; }
     int settleMs() const { return _settleMs; }
 
 protected:
@@ -327,7 +321,7 @@ protected:
     {
         if (m == WM_INPUT)
         {
-            if (_pad.onInput(reinterpret_cast<HRAWINPUT>(l)) && _state == St::pending)
+            if (_pad.onInput(reinterpret_cast<HRAWINPUT>(l)) && (_state == St::pending || _state == St::swiping))
                 checkRelease(nowMs());
             return MsgWindow::onMessage(m, w, l);   // DefWindowProc frees the input
         }
@@ -336,7 +330,7 @@ protected:
     }
 
 private:
-    enum class St { idle, pending, text, settling, locked };
+    enum class St { idle, pending, text, swiping, settling, locked };
 
     void hook(HWND h, int view, bool tabBar)
     {
@@ -375,13 +369,6 @@ private:
         if (!mine && !inGesture) { if (horizontal) trace(L" not-under"); return false; }
         const int fingers = _pad.fingers(now);
         const bool touch = fingers >= 2;
-        // the timer runs through a swipe and its lock: when its ticks are late Notepad++ was busy, and the wheel messages
-        // queued meanwhile come in a bunch ahead of the tick (a timer comes last), not after a gap
-        if ((_state == St::settling || _state == St::locked) && now - _lastTick > 50) _quietFrom = now;
-        // the next swipe, while the last one still slides or its last messages come in: new fingers on the touchpad, or
-        // without touchpad reports (or from a tilt wheel's notches) a gap in the wheel messages, Notepad++ having kept up
-        const bool next = touch ? _pad.touches() != _gestureTouches
-                                : (fingers < 0 || delta % WHEEL_DELTA == 0) && now - std::max(_lastWheel, _quietFrom) > NEXT_SWIPE_MS;
 
         if (!horizontal)
         {
@@ -397,16 +384,21 @@ private:
         if (keys & (MK_CONTROL | MK_SHIFT | MK_LBUTTON | MK_RBUTTON | MK_MBUTTON)) return inGesture;
         if (::GetCapture() && !inGesture) return false;   // a selection or a tab being dragged
 
+        // After a swipe, the next one: fingers put down on the touchpad again. A swipe the touchpad didn't report
+        // ended with a pause in the wheel messages, so whatever comes after that pause is the next swipe already.
+        // (After a lift, the wheel messages that go on without new fingers are the swipe's coasting: they do nothing.)
+        const bool next = touch ? _pad.touches() != _gestureTouches : !_touch;
         if (_state == St::locked)
         {
-            if (!next && now < _lockUntil) { _lockUntil = now + LOCK_MS; _lastWheel = now; trace(L" locked"); return true; }
+            if (!next && now < _lockUntil) { _lockUntil = now + LOCK_MS; trace(L" locked"); return true; }
             _state = St::idle;
         }
         if (_state == St::settling)
         {
-            // the next swipe: this one ends where it was going, and the next one starts at once
+            // the next swipe while this one glides into place: it lands at once, and the next one starts
             if (!next) { _lastWheel = now; return true; }
-            endSlide();
+            setPos(_to);
+            endSettle(now);
             _state = St::idle;
             trace(L" next-swipe");
         }
@@ -418,8 +410,16 @@ private:
         }
         if (_state == St::idle) { trace(touch ? L" begin(touch)" : L" begin(wheel)"); return begin(view, tabBar, delta, touch, now); }
 
-        // pending: this gesture goes on
+        // pending or swiping: this gesture goes on
         if (view != _view) return true;
+        if (touch && !_touch)
+        {
+            // the touchpad's report of the fingers came in after the swipe's first wheel message: from now on
+            // letting go is lifting them, not a pause
+            _touch = true;
+            _gestureTouches = _pad.touches();
+            trace(L" touch-late");
+        }
         _lastWheel = now;
         _accH += delta;
         _acc += fingerUnits(delta);
@@ -442,6 +442,8 @@ private:
         _sci = s;
         _touch = touch;
         _gestureTouches = _pad.touches();
+        _beginFingers = _pad.fingers(now);
+        _beginSince = _pad.sinceReport(now);
         _lastWheel = now;
         _acc = 0; _accH = 0; _accV = 0;
         _history.clear();
@@ -479,19 +481,24 @@ private:
         return right ? si.nPos < si.nMax - static_cast<int>(si.nPage) + 1 : si.nPos > si.nMin;
     }
 
-    // Like switching desktops in Windows 10: once the fingers have gone a little way sideways the tab beside slides
-    // all the way in, at its own quick pace. Stopping half way, or going back, doesn't undo it; the next swipe does.
+    // The documents follow the fingers: past the dead zone the tab beside comes in, as far as the fingers went.
     void follow(double now)
     {
         const double p = position();
         _history.push_back({ now, p });
         while (_history.size() > 2 && now - _history.front().t > 100) _history.erase(_history.begin());
-        if (_state != St::pending || std::abs(p) < TRIGGER || std::abs(_accH) < 1.5 * _accV) return;
-        if (!start(p > 0 ? 1 : -1)) return;
-        const double v = speed(now);
-        logGesture(v);
-        trace(L" switch");
-        settleTo(now, v);
+        if (_state == St::swiping && p * _dir <= 0)
+        {
+            // back past where it started: the old tab returns, and the swipe may go on to the other side
+            slideBack(false);
+            _state = St::pending;
+        }
+        if (_state == St::pending)
+        {
+            if (std::abs(p) < DEADZONE || std::abs(_accH) < 1.5 * _accV) return;
+            if (!start(p > 0 ? 1 : -1)) return;
+        }
+        if (_state == St::swiping) setPos(std::min(1.0, std::abs(p)));
     }
 
     bool start(int dir)
@@ -504,6 +511,7 @@ private:
             return false;
         }
         _edge = false;
+        _origBuf = views.bufferId(_view, idx);
         _claimSci = _sci;
         _dir = dir;
         _slideOk = false;
@@ -521,7 +529,15 @@ private:
             lock(nowMs());
             return false;
         }
+        _state = St::swiping;
         return true;
+    }
+
+    void setPos(double f)
+    {
+        _pos = std::max(0.0, std::min(1.0, f));
+        s_stats.lastPos = _pos;
+        ::SendMessageW(_sci, SCI_KEX_SLIDEPOS, static_cast<WPARAM>(std::lround(_pos * 10000)), 0);
     }
 
     // speed toward the tab coming in, in whole swipes a second: the slope of the samples of the last moments (a
@@ -538,25 +554,41 @@ private:
         return num / den * 1000.0 * _dir;
     }
 
-    // the fingers lift before the swipe went far enough to switch: nothing happened, the next swipe starts afresh
+    // Letting go: the fingers lifted (or, without touchpad reports, paused). Wherever they stopped the switch
+    // finishes; only a slide the fingers brought back to the start, or threw back toward it, leaves the old tab.
     void checkRelease(double now)
     {
+        // a pause only counts while Notepad++ keeps up: after a long paint the wheel messages may still be queued
+        if (now - _lastTick > 50) _quietFrom = now;
+        _lastTick = now;
         bool released;
         if (_touch) released = _pad.fingers(now) < 2;
         else released = now - std::max(_lastWheel, _quietFrom) > QUIET_MS;
         if (!released) return;
-        trace(L" let-go-early");
-        lock(now);
+        if (_state == St::pending) { trace(L" let-go-early"); lock(now); return; }
+        const double v = speed(now);
+        const double ahead = v < -FLICK_BACK ? _pos + v * MOMENTUM_S : _pos;   // only a real throw back counts, not a wobble
+        const bool finish = ahead >= BACK_AT;
+        logGesture(finish, v);
+        trace(finish ? L" finish" : L" back");
+        settleTo(finish ? 1.0 : 0.0, now, v);
     }
 
-    // The slide: a whole swipe's time at the designed speed (220 ms at 100 %), less when the fingers went faster
-    // (never under half of it), easing out of the fingers' pace to rest: an ease-out cubic.
-    void settleTo(double now, double v)
+    // The rest of the way, quickly: as long as the way left takes at the designed speed (220 ms for a whole swipe,
+    // at least 60 ms), or less when the fingers went faster than that. A cubic that leaves briskly, at least as fast
+    // as the fingers went, and eases to rest there: no jump, no bounce.
+    void settleTo(double target, double now, double v)
     {
         _state = St::settling;
+        _from = _pos;
+        _to = target;
         _t0 = now;
-        _ms = _settleMs;
-        if (v > 0) _ms = std::max(std::min(_ms, 3.0 / v * 1000.0), MIN_SETTLE * _settleMs);
+        const double d = std::abs(_to - _from);
+        const double speedOn = target >= 1.0 ? v : -v;   // swipes a second toward where it goes
+        _ms = std::max(60.0 / kSpeedSwipe.baseMs, d) * _settleMs;
+        if (d > 1e-3 && speedOn > 0) _ms = std::max(std::min(_ms, 3.0 * d / speedOn * 1000.0), 0.25 * _settleMs);   // a fast flick
+        const double fingers = d > 1e-3 ? std::max(0.0, speedOn) * _ms / 1000.0 / d : 0.0;   // the fingers' speed as a slope
+        _slope = std::clamp(fingers, 2.0, 3.0);
         s_stats.lastSettleMs = static_cast<int>(_ms);
         ::SetTimer(hwnd(), TIMER_TICK, TICK_MS, nullptr);
     }
@@ -564,24 +596,46 @@ private:
     void tick()
     {
         const double now = nowMs();
-        // a pause only counts while Notepad++ keeps up: after a long paint the wheel messages may still be queued
-        if (now - _lastTick > 50) _quietFrom = now;
-        _lastTick = now;
-        if (_state == St::pending) { checkRelease(now); return; }
-        if (_state == St::locked && now < _lockUntil + NEXT_SWIPE_MS) return;
+        if (_state == St::pending || _state == St::swiping) { checkRelease(now); return; }
         if (_state != St::settling) { ::KillTimer(hwnd(), TIMER_TICK); return; }
         const double k = std::min(1.0, (now - _t0) / _ms);
-        if (k >= 1.0) { endSlide(); lock(now); return; }
-        const double e = 1.0 - (1.0 - k) * (1.0 - k) * (1.0 - k);
-        ::SendMessageW(_sci, SCI_KEX_SLIDEPOS, static_cast<WPARAM>(std::lround(e * 10000)), 0);
+        // Hermite: leaves with the slope worked out above, arrives at rest
+        const double e = _slope * (k * k * k - 2 * k * k + k) + (3 * k * k - 2 * k * k * k);
+        setPos(_from + (_to - _from) * e);
+        if (k < 1.0) return;
+        endSettle(now);
     }
 
-    // the slide is over: the new tab in place, the view painting it as usual again
-    void endSlide()
+    // the switch (or the way back) is done
+    void endSettle(double now)
     {
         ::KillTimer(hwnd(), TIMER_TICK);
-        if (_sci && ::IsWindow(_sci)) ::SendMessageW(_sci, SCI_KEX_SLIDEPOS, 10000, 1);
-        ++s_stats.commits;
+        if (_to >= 1.0)
+        {
+            ::SendMessageW(_sci, SCI_KEX_SLIDEPOS, 10000, 1);   // in place: the view paints the new tab as usual again
+            ++s_stats.commits;
+        }
+        else slideBack(true);
+        lock(now);
+    }
+
+    // the old tab back, while the view still shows only its picture
+    void slideBack(bool counted)
+    {
+        int idx = -1;
+        for (int i = 0, n = views.nbFiles(_view); i < n; ++i)
+            if (views.bufferId(_view, i) == _origBuf) { idx = i; break; }
+        setPos(0);
+        if (idx >= 0)
+        {
+            _quietSci = _sci;
+            views.activate(_view, idx);
+            _quietSci = nullptr;
+        }
+        ::UpdateWindow(views.tabBar(_view));   // the bar shows the old tab again before its picture goes
+        ::SendMessageW(_sci, SCI_KEX_SLIDEPOS, 0, 1);
+        if (counted) ++s_stats.cancels;
+        _dir = 0;
     }
 
     void lock(double now)
@@ -589,35 +643,39 @@ private:
         _state = St::locked;
         _lockUntil = now + LOCK_MS;
         _dir = 0;
-        // the timer goes on through the lock: it tells a gap in the wheel messages from Notepad++ being busy
-        if (hwnd()) ::SetTimer(hwnd(), TIMER_TICK, TICK_MS, nullptr);
         _edge = false;
     }
 
     // stop at once (the feature goes off, a tab closes): the tab the view shows now stays
     void finishNow()
     {
-        if (_state == St::settling) endSlide();
+        if ((_state == St::swiping || _state == St::settling) && _sci && ::IsWindow(_sci))
+        {
+            ::SendMessageW(_sci, SCI_KEX_SLIDEPOS, 10000, 1);
+            ++s_stats.commits;
+        }
         if (hwnd()) ::KillTimer(hwnd(), TIMER_TICK);
         if (_state != St::idle) lock(nowMs());
     }
 
-    void logGesture(double v)
+    void logGesture(bool finish, double v)
     {
         if (s_logged >= 40) return;   // enough to tune the sensitivity by; kex.log stays small
         ++s_logged;
-        log(L"Tab swipe: %ls, switched after %.0f wheel units (%.1f swipes/s)", _touch ? L"touchpad" : L"wheel", std::abs(_accH), v);
+        log(L"Tab swipe: %ls, %.0f wheel units, let go at %.2f (%.1f swipes/s) -> %ls [at start: %d fingers, last report %.0f ms before]",
+            _touch ? L"touchpad" : L"wheel", std::abs(_accH), _pos, v, finish ? L"switched" : L"back", _beginFingers, _beginSince);
     }
 
     struct Sample { double t, p; };
     St _state = St::idle;
     std::vector<HWND> _hooked;
-    HWND _sci = nullptr, _claimSci = nullptr;
-    int _view = 0, _dir = 0;
+    HWND _sci = nullptr, _claimSci = nullptr, _quietSci = nullptr;
+    int _view = 0, _dir = 0, _beginFingers = -1;
     bool _slideOk = false, _touch = false, _follows = true, _edge = false;
-    double _acc = 0, _accH = 0, _accV = 0, _lastWheel = 0, _lockUntil = 0, _lastTick = 0, _quietFrom = 0;
-    double _t0 = 0, _ms = 0;
-    int _gestureTouches = 0;   // the touches when this swipe began: one more is the next swipe
+    double _acc = 0, _accH = 0, _accV = 0, _lastWheel = 0, _lockUntil = 0, _pos = 0, _lastTick = 0, _quietFrom = 0;
+    double _from = 0, _to = 0, _t0 = 0, _ms = 0, _slope = 0, _beginSince = -1;
+    int _gestureTouches = 0;   // the touchpad's touches when this swipe began: one more is the next swipe
+    intptr_t _origBuf = 0;
     std::vector<Sample> _history;
     int _sensitivity = 100, _settleMs = kSpeedSwipe.baseMs;
     bool _reverse = false;
@@ -633,6 +691,7 @@ SwipeStats swipeStats()
 {
     SwipeStats st = s_stats;
     st.active = s_self && s_self->busy();
+    st.holding = s_self && s_self->holding();
     st.fingers = s_self ? s_self->_pad.fingers(nowMs()) : -1;
     st.settleMs = s_self ? s_self->settleMs() : 0;
     return st;

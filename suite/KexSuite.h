@@ -292,8 +292,9 @@ void slideTestFreeze(double fraction);   // <0 = run normally
 // Touchpad tab swipe (TabSwipe.cpp). swipeSwitching: a view is about to show another document; true when the
 // swipe is doing that (then the tab slide leaves it alone).
 bool swipeSwitching(HWND view);
-struct SwipeStats { int gestures = 0, slides = 0, commits = 0, textScrolls = 0, notches = 0, edges = 0, lastDir = 0;
-                    bool active = false, rawRegistered = false; int fingers = -1;
+struct SwipeStats { int gestures = 0, slides = 0, commits = 0, cancels = 0, textScrolls = 0, notches = 0, edges = 0, lastDir = 0;
+                    bool active = false, holding = false, rawRegistered = false; int fingers = -1;
+                    double lastPos = 0;   // where the slide was last put (0..1)
                     int settleMs = 0;   // a whole swipe's settle at the speeds now
                     int lastSettleMs = 0;   // the last slide's time (at the speed the fingers had)
                     std::wstring trace; };   // the last decisions, for the self-test's log
