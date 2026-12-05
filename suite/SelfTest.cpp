@@ -2684,6 +2684,29 @@ void buildSteps()
         ::SendMessageW(s, WM_MOUSEHWHEEL, MAKEWPARAM(0, WHEEL_DELTA), MAKELPARAM((r.left + r.right) / 2, (r.top + r.bottom) / 2));
         pump(50);
         check(views.currentIndex(0) == 2 && swipeStats().notches == before.notches + 1, L"SW8", L"tilt wheel right: the next tab at once (tab %d)", views.currentIndex(0));
+        // quick swipes one after another, with only the moment a hand takes to come back between them: no waiting
+        pump(300);
+        g_swipeBefore = swipeStats();
+        swipeBy(s, -160, 40, 8);
+        pump(200);   // before, a swipe's lock ran on for a quarter second after its slide
+        swipeBy(s, -160, 40, 8);
+        return until([] { return !swipeStats().active && !slideStats(views.sci(0)).active; }, 2000);
+    });
+    add([] {
+        const SwipeStats st = swipeStats();
+        check(g_untilOk && views.currentIndex(0) == 0 && st.commits == g_swipeBefore.commits + 2, L"SW8b",
+              L"without touchpad reports two quick swipes move two tabs, the second right after the first (tab %d;%ls)",
+              views.currentIndex(0), st.trace.c_str());
+        // two quick tilts: two tabs
+        const SwipeStats before = swipeStats();
+        HWND s = views.sci(0);
+        RECT r; ::GetWindowRect(s, &r);
+        for (int i = 0; i < 2; ++i)
+        {
+            ::SendMessageW(s, WM_MOUSEHWHEEL, MAKEWPARAM(0, WHEEL_DELTA), MAKELPARAM((r.left + r.right) / 2, (r.top + r.bottom) / 2));
+            pump(150);
+        }
+        check(views.currentIndex(0) == 2 && swipeStats().notches == before.notches + 2, L"SW8c", L"two quick tilts: two tabs (tab %d)", views.currentIndex(0));
         pump(300);
         // a long line that scrolls sideways: the swipe scrolls it
         nppMsg(NPPM_MENUCOMMAND, 0, IDM_FILE_NEW);
