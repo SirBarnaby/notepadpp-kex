@@ -66,6 +66,13 @@ bash "$ROOT/suite/test/run-selftest.sh" "$NPP" "$OUT/suite" > "$OUT/suite/result
 cp "$HOME/.wine-kexsuite/drive_c/kexsuite-test/selftest-log.txt" "$OUT/suite/log.txt" 2>/dev/null
 grep -a -E '^(FAIL-ALL|RESULT)' "$OUT/suite/result.txt"
 grep -aq '^RESULT [0-9]* passed, 0 failed' "$OUT/suite/result.txt"; PLUG=$?
+if [ $PLUG != 0 ]; then
+  # what the failed steps logged, and the suite's own log lines about windows, desktops and shared files
+  grep -a -E '^INFO   view|^INFO .*(desktop|same file)' "$OUT/suite/result.txt" | head -60
+  for f in $(find "$NPP" "$HOME/.wine-kexsuite/drive_c" -name 'kex*.log' 2>/dev/null); do
+    echo "--- $(basename "$f")"; grep -a -E 'same file|session|backup' "$f" | tail -40
+  done
+fi
 
 echo "text merge: $([ $MERGE = 0 ] && echo pass || echo FAIL)   core test: $([ $CORE = 0 ] && echo pass || echo FAIL)   suite self-test: $([ $PLUG = 0 ] && echo pass || echo FAIL)"
 [ $MERGE = 0 ] && [ $CORE = 0 ] && [ $PLUG = 0 ]

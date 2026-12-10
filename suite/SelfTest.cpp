@@ -5482,9 +5482,16 @@ void addDocSyncSteps(const StepAdder& add)
         check(g_untilOk && italic, L"Y9", L"\"two\" given the 2nd colour and italic there: here too (colour %d, italic %d)", g_untilOk ? 1 : 0, static_cast<int>(italic));
         // the other window ends (crashes); this one has unsaved edits; a new window with the file gets them, not the file's older text
         closeSecond(true);
+        pump(200);
+        const int writesBefore = docSyncStats().writes;
         sci(v, SCI_DOCUMENTEND);
         typeChars(v, "unsaved here");
         pump(400);
+        typeChars(v, "!");
+        pump(1300);   // past the next poll
+        check(docSyncStats().writes == writesBefore, L"Y9b",
+              L"the file open in this window only: typing writes nothing to share (%d write(s)); it goes out when another window opens the file",
+              docSyncStats().writes - writesBefore);
         g_syncWant = bufferText(g_syncBuf);
         removeDeskSession(kDeskC);
         launchSecond(L"1", path(L"s1.txt"), kDeskC);

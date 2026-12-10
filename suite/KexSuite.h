@@ -394,7 +394,7 @@ std::wstring tokenSyncSnapshot(intptr_t buffer);            // what is styled in
 void tokenSyncApply(intptr_t buffer, const std::wstring& blob);   // that, from another window, in place of what it has
 void docSyncStylesChanged(sptr_t doc);                      // live token styles changed in a document
 // The same file in several windows (DocSync.cpp)
-struct DocSyncStats { int files = 0, conflicts = 0, reloadsSaved = 0; };
+struct DocSyncStats { int files = 0, conflicts = 0, reloadsSaved = 0, writes = 0; };
 DocSyncStats docSyncStats();
 void docSyncTestPause(bool on);   // self-test: this window stops syncing for a while (as if it were asleep or hung)
 void docSyncNow();                // self-test: sync every file now

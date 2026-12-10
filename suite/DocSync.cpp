@@ -15,7 +15,9 @@
 //     edits since its base when it has some (TextMerge.cpp: edits to different places both stay; the same words
 //     changed differently keep both lines, so nothing is ever lost, and the window says so).
 //   - It runs a moment after an edit, when another window posts that it changed something, before a save, on close,
-//     and once a second (so a window that was asleep or hung catches up on its own).
+//     and once a second (so a window that was asleep or hung catches up on its own). While no other live window has
+//     the file open (each holds a named "slot" mutex), typing and the poll do nothing: the edits stay marked and go
+//     out the moment another window opens it, so a file open in one window costs nothing.
 //   - A save sets the revision that is on disk. Another window at that revision marks its copy saved too, and the core
 //     asks before offering to reload a changed file (kexsuite::fileChangedOnDisk): a save by another window with the
 //     same text is no change at all, so there is no question and no reload.
@@ -90,6 +92,8 @@ unsigned long long fileStamp(const std::wstring& path)
     return ::GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &a) ? fileTimeValue(a.ftLastWriteTime) : 0;
 }
 
+DocSyncStats s_stats;
+
 const std::wstring& syncFolder()
 {
     static const std::wstring d = [] { std::wstring f = kexTempFolder() + L"\\sync"; ::CreateDirectoryW(f.c_str(), nullptr); return f; }();
@@ -97,6 +101,10 @@ const std::wstring& syncFolder()
 }
 
 std::wstring mutexName(const std::wstring& id) { return L"Local\\KEX-Notepad++-sync-" + id; }
+// A window with the file open holds one of these; a name exists only while some live window holds it, so a window
+// that crashed or ended is never counted.
+const int kSlots = 32;
+std::wstring slotName(const std::wstring& id, int n) { return mutexName(id) + L"-w" + std::to_wstring(n); }
 
 // ---- reading and writing a file's shared state ----
 
@@ -173,7 +181,7 @@ bool writeShared(const std::wstring& file, Shared& s)
     ::CloseHandle(f);
     for (int i = 0; ok && i < 20; ++i)
     {
-        if (::MoveFileExW(tmp.c_str(), file.c_str(), MOVEFILE_REPLACE_EXISTING)) return true;
+        if (::MoveFileExW(tmp.c_str(), file.c_str(), MOVEFILE_REPLACE_EXISTING)) { ++s_stats.writes; return true; }
         ::Sleep(5);   // a reader has it open for a moment
     }
     ::DeleteFileW(tmp.c_str());
@@ -250,6 +258,8 @@ struct Doc {
     intptr_t buffer = 0;
     std::wstring path, id, file;    // the file's path, its id, its shared state's file
     HANDLE mutex = nullptr;         // held while the file is open here
+    HANDLE slot = nullptr;          // this window's mark that it has the file open: one of kSlots named mutexes
+    int slotNo = -1;
     bool joined = false, skip = false;
     unsigned long long rev = 0;     // the shared revision this window's text came from
     std::string base;               // that text
@@ -263,7 +273,6 @@ struct Doc {
 };
 
 std::map<intptr_t, Doc> g_docs;
-DocSyncStats s_stats;
 bool g_running = false;
 bool g_paused = false;          // self-test
 bool g_applying = false;        // putting another window's text or styles in: not an edit of ours
@@ -379,7 +388,32 @@ std::string joinText(Doc& d, const Shared& sh, const DocText& mine, int* conflic
     return r.text;
 }
 
-// One file: this window and the shared state agree afterwards (or it tries again later). Returns true if it wrote.
+void takeSlot(Doc& d)
+{
+    for (int n = 0; n < kSlots && !d.slot; ++n)
+    {
+        HANDLE h = ::CreateMutexW(nullptr, FALSE, slotName(d.id, n).c_str());
+        if (h && ::GetLastError() == ERROR_ALREADY_EXISTS) { ::CloseHandle(h); continue; }
+        d.slot = h;
+        d.slotNo = n;
+    }
+}
+
+// no other live window has the file open (with every slot taken, some other window has)
+bool alone(const Doc& d)
+{
+    if (!d.slot) return false;
+    for (int n = 0; n < kSlots; ++n)
+    {
+        if (n == d.slotNo) continue;
+        HANDLE h = ::OpenMutexW(SYNCHRONIZE, FALSE, slotName(d.id, n).c_str());
+        if (h) { ::CloseHandle(h); return false; }
+    }
+    return true;
+}
+
+// One file: this window and the shared state agree afterwards (or it tries again later). Returns true if it wrote
+// or joined (the others have a look).
 bool syncDoc(Doc& d)
 {
     if (d.skip || g_paused || !docOfBuffer(d.buffer)) return false;
@@ -389,6 +423,7 @@ bool syncDoc(Doc& d)
         d.mutex = ::CreateMutexW(nullptr, TRUE, mutexName(d.id).c_str());
         if (!d.mutex) { d.skip = true; return false; }
         created = ::GetLastError() != ERROR_ALREADY_EXISTS;   // no other window has this file open: what is stored is stale
+        takeSlot(d);
     }
     const Lock lock(d.mutex, created);
     if (!lock.held()) return false;   // another window is busy with it: the next round
@@ -433,7 +468,8 @@ bool syncDoc(Doc& d)
 
     std::string target;
     int conflicts = 0;
-    if (!d.joined)
+    const bool joining = !d.joined;
+    if (joining)
     {
         target = joinText(d, sh, mine, &conflicts);
         d.joined = true;
@@ -500,7 +536,7 @@ bool syncDoc(Doc& d)
     d.styles = wide(out.styles);
     if (took || (mine.modified && out.h.cleanRev == d.rev)) settleState(d, out.h);
     if (conflicts) conflictNote(d, conflicts);
-    return wrote;
+    return wrote || joining;
 }
 
 void syncAndNotify(Doc& d) { if (syncDoc(d)) notifyOthers(); }
@@ -519,6 +555,7 @@ bool isFile(const std::wstring& path) { return path.find(L'\\') != std::wstring:
 void leave(Doc& d)
 {
     if (!d.mutex) return;
+    if (d.slot) { ::CloseHandle(d.slot); d.slot = nullptr; d.slotNo = -1; }
     ::CloseHandle(d.mutex);
     d.mutex = nullptr;
     // the last window with the file: its state goes (a window opening it in the meantime starts it again)
@@ -568,11 +605,14 @@ void trackAllOpen()
 // every file: those edited here, those another window moved on, those whose text changed without us seeing it
 void syncAll(bool everything)
 {
+    static bool busy = false;
+    if (busy) { schedule(15); return; }
+    struct Busy { Busy() { busy = true; } ~Busy() { busy = false; } } guard;
     bool wrote = false;
     for (auto& kv : g_docs)
     {
         Doc& d = kv.second;
-        if (d.skip) continue;
+        if (d.skip || (!everything && d.joined && alone(d))) continue;   // its edits stay marked until another window has it
         bool due = everything || d.edited || d.stylesTouched || !d.joined;
         if (!due)
         {
@@ -693,7 +733,11 @@ protected:
             try { syncAll(false); } catch (...) { log(L"same file in several windows: exception while syncing"); }
             return 0;
         }
-        if (m == WM_DOCSYNC_CHANGED) { schedule(15); return 0; }
+        if (m == WM_DOCSYNC_CHANGED)   // at once: a timer waits while the window has anything else to do, painting included
+        {
+            try { syncAll(false); } catch (...) { log(L"same file in several windows: exception while syncing"); }
+            return 0;
+        }
         return MsgWindow::onMessage(m, w, l);
     }
 };
