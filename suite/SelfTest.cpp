@@ -429,6 +429,25 @@ int filesIn(const std::wstring& dir)
     return n;
 }
 
+// the typed text is in a backup file of that desktop, and its session names that file (a session saved before the
+// text was backed up would bring back the window without it)
+bool deskTypedSaved(const wchar_t* id)
+{
+    const std::wstring dir = deskBackupDir(id);
+    const std::string session = readAll(deskSessionFile(id));
+    WIN32_FIND_DATAW fd;
+    HANDLE f = ::FindFirstFileW((dir + L"\\*").c_str(), &fd);
+    if (f == INVALID_HANDLE_VALUE) return false;
+    bool found = false;
+    do
+    {
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+        found = readAll(dir + L"\\" + fd.cFileName).find(kDeskTyped) != std::string::npos && session.find(asciiOf(fd.cFileName)) != std::string::npos;
+    } while (!found && ::FindNextFileW(f, &fd));
+    ::FindClose(f);
+    return found;
+}
+
 void removeDeskSession(const wchar_t* id)
 {
     ::DeleteFileW(deskSessionFile(id).c_str());
@@ -1802,8 +1821,7 @@ void buildSteps()
             const std::wstring typed(kDeskTyped, kDeskTyped + sizeof(kDeskTyped) - 1);
             for (wchar_t c : typed) ::SendMessageW(ns, WM_CHAR, c, 1);   // typed, as Scintilla's WM_SETTEXT takes 8-bit text
         }
-        return until([] { return filesIn(deskBackupDir(kDeskA)) > 0
-                                 && readAll(deskSessionFile(kDeskA)).find("desktop-" + asciiOf(kDeskA)) != std::string::npos; }, 25000);
+        return until([] { return deskTypedSaved(kDeskA); }, 25000);
     });
     add([] {
         const bool backedUp = g_untilOk;
