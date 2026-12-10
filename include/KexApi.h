@@ -44,7 +44,8 @@
 // tabs there: a session file plus a copy of each untitled tab. LRESULT: tabs written, -1 on failure.
 #define NPPM_KEX_SAVEDESKTOPCOPY      (KEX_USER + 12)
 // lParam: a folder written by NPPM_KEX_SAVEDESKTOPCOPY. Opens those tabs here; files already open from
-// the command line stay last and active. LRESULT: tabs opened, -1 on failure.
+// the command line stay last and active. wParam: 0 = the copies start unmodified, 1 = they stay unsaved tabs of
+// this window (backed up here at once). LRESULT: tabs opened, -1 on failure.
 #define NPPM_KEX_LOADDESKTOPCOPY      (KEX_USER + 13)
 // wParam: a page of the KEX Settings window (0 "Editing", 1 "Tabs", 2 "Windows", 3 "Highlighting",
 // 4 "Quick Note", 5 "Effects"). Opens KEX > Settings... on that page. LRESULT: TRUE.
@@ -81,7 +82,18 @@ struct KexCommandList {
 // wParam: a BufferID. LRESULT: the Scintilla document of that buffer (as SCI_GETDOCPOINTER returns it for
 // a view showing it), 0 if there is no such buffer. Lets a feature read and mark any open document.
 #define NPPM_KEX_GETBUFFERDOC         (KEX_USER + 19)
-// wParam: a BufferID, lParam: 0 = read, 1 = make it the most recent tab. LRESULT: the buffer's place in the
-// Ctrl+Tab order (a higher number is more recent; Notepad++ raises it on every switch), -1 if there is no
-// such buffer. A tab shown only for a moment (a touchpad swipe that slides back) puts the order back with it.
-#define NPPM_KEX_RECENTTAG            (KEX_USER + 20)
+// (KEX_USER + 20: free; was the Ctrl+Tab order for the touchpad swipe's slide-back, which is gone)
+// The status bar again. wParam 0: its parts' widths (the word counts make them wider) and its text; 1: only its text.
+#define NPPM_KEX_REFRESHSTATUS        (KEX_USER + 21)
+// The status bar's seventh part, after Notepad++'s six (STATUSBAR_DOC_TYPE .. STATUSBAR_TYPING_MODE): the folder
+// button (KEX suite). Owner-drawn; no wider than the button, nothing when the button is off.
+#define STATUSBAR_KEX_FOLDER          6
+// The same file open in several Notepad++ windows (KEX suite, DocSync.cpp) keeps one text: a window that takes another's
+// text into a buffer tells the core what that buffer now is. wParam: a BufferID, lParam: KEX_SYNCED_* flags.
+// LRESULT: 0 if there is no such buffer, else 1 | 2 when the buffer is unsaved (as it is after the call); with
+// KEX_SYNCED_GETTIME alone, the file time (FILETIME as a 64-bit number) of the text Notepad++ last loaded or saved.
+#define NPPM_KEX_SYNCEDBUFFER         (KEX_USER + 22)
+#define KEX_SYNCED_SETDIRTY           1   // set the buffer's unsaved state to KEX_SYNCED_DIRTY (its tab, its backup)
+#define KEX_SYNCED_DIRTY              2
+#define KEX_SYNCED_ONDISK             4   // its text is the file on disk now: take the file's time, no "reload?" for it
+#define KEX_SYNCED_GETTIME            8

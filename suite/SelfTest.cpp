@@ -429,6 +429,25 @@ int filesIn(const std::wstring& dir)
     return n;
 }
 
+// the typed text is in a backup file of that desktop, and its session names that file (a session saved before the
+// text was backed up would bring back the window without it)
+bool deskTypedSaved(const wchar_t* id)
+{
+    const std::wstring dir = deskBackupDir(id);
+    const std::string session = readAll(deskSessionFile(id));
+    WIN32_FIND_DATAW fd;
+    HANDLE f = ::FindFirstFileW((dir + L"\\*").c_str(), &fd);
+    if (f == INVALID_HANDLE_VALUE) return false;
+    bool found = false;
+    do
+    {
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+        found = readAll(dir + L"\\" + fd.cFileName).find(kDeskTyped) != std::string::npos && session.find(asciiOf(fd.cFileName)) != std::string::npos;
+    } while (!found && ::FindNextFileW(f, &fd));
+    ::FindClose(f);
+    return found;
+}
+
 void removeDeskSession(const wchar_t* id)
 {
     ::DeleteFileW(deskSessionFile(id).c_str());
@@ -454,6 +473,16 @@ SwipeStats g_swipeBefore;
 // a two-finger swipe as Windows sends it: WM_MOUSEHWHEEL over the view (or its tab bar), in small steps.
 // units > 0 move toward the tab on the right with Windows' default touchpad setting (the content follows
 // the fingers, so the fingers moving right scroll left: a negative delta).
+// Windows' touchpad setting "Scrolling direction" (as TabSwipe.cpp reads it): by default fingers moving right send
+// a negative WM_MOUSEHWHEEL. -1 then, +1 where the user turned it round.
+int fingersRightSign()
+{
+    DWORD v = 0, size = sizeof(v);
+    if (::RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\PrecisionTouchPad", L"ScrollDirection",
+                       RRF_RT_REG_DWORD, nullptr, &v, &size) != ERROR_SUCCESS)
+        return -1;
+    return v == 0 ? -1 : 1;
+}
 void swipeBy(HWND target, int units, int step = 40, int gapMs = 4)
 {
     RECT r; ::GetWindowRect(target, &r);
@@ -462,7 +491,7 @@ void swipeBy(HWND target, int units, int step = 40, int gapMs = 4)
     {
         const int d = std::min(step, std::abs(units) - done);
         done += d;
-        const short delta = static_cast<short>(units > 0 ? -d : d);
+        const short delta = static_cast<short>((units > 0 ? d : -d) * fingersRightSign());
         ::SendMessageW(target, WM_MOUSEHWHEEL, MAKEWPARAM(0, static_cast<WORD>(delta)), MAKELPARAM(pt.x, pt.y));
         pump(gapMs);
     }
@@ -481,7 +510,7 @@ void swipeOverTab(int units)
     g_underTab = cls;
     for (int done = 0; done < std::abs(units); done += 40)
     {
-        const short delta = static_cast<short>(units > 0 ? -40 : 40);
+        const short delta = static_cast<short>((units > 0 ? 40 : -40) * fingersRightSign());
         ::SendMessageW(bar, WM_MOUSEHWHEEL, MAKEWPARAM(0, static_cast<WORD>(delta)), MAKELPARAM(pt.x, pt.y));
         pump(4);
     }
@@ -667,7 +696,7 @@ int pressHotkey()
 
 // The on/off tick of a feature on its KEX Settings page, clicked the way the user does it.
 const int kEnableBox[M_COUNT] = { IDC_L_EN, IDC_C_EN, IDC_H_EN, IDC_T_EN, IDC_D_EN, IDC_S_EN, IDC_J_EN, IDC_G_EN, IDC_K_EN, IDC_E_EN, IDC_W_EN, IDC_P_EN, IDC_SW_EN,
-                                  IDC_F_EN, IDC_GL_EN, IDC_M_EN, IDC_WC_EN, IDC_SF_EN };
+                                  IDC_F_EN, IDC_GL_EN, IDC_M_EN, IDC_WC_EN, IDC_SF_EN, IDC_DS_EN };
 HWND enableBox(int module)
 {
     if (!prefPage(pageOfModule(module))) { openSettings(); pump(300); }
@@ -727,6 +756,17 @@ void mouseTo(int x, int y)
     in.mi.dx = ::MulDiv(x, 65535, sw); in.mi.dy = ::MulDiv(y, 65535, sh);
     in.mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE;
     ::SendInput(1, &in, sizeof(in));
+}
+// horizontal wheel input, as a touchpad's driver sends it for a sideways swipe: count messages of delta each
+void sendHWheel(int delta, int count, int gapMs)
+{
+    for (int i = 0; i < count; ++i)
+    {
+        INPUT in{}; in.type = INPUT_MOUSE; in.mi.dwFlags = MOUSEEVENTF_HWHEEL;
+        in.mi.mouseData = static_cast<DWORD>(delta);
+        ::SendInput(1, &in, sizeof(in));
+        pump(gapMs);
+    }
 }
 void mouseButton(bool down)
 {
@@ -962,6 +1002,8 @@ std::vector<int> stylesOf(HWND s)
 
 using StepAdder = std::function<void(std::function<int()>)>;   // adds one step
 void addRegressionSteps(const StepAdder& add);
+void addSwipeSteps(const StepAdder& add);
+void addDocSyncSteps(const StepAdder& add);
 void addMotionCostSteps(const StepAdder& add);
 
 // More tabs than the tab bar has room for: it shows its scroll arrows.
@@ -1779,8 +1821,7 @@ void buildSteps()
             const std::wstring typed(kDeskTyped, kDeskTyped + sizeof(kDeskTyped) - 1);
             for (wchar_t c : typed) ::SendMessageW(ns, WM_CHAR, c, 1);   // typed, as Scintilla's WM_SETTEXT takes 8-bit text
         }
-        return until([] { return filesIn(deskBackupDir(kDeskA)) > 0
-                                 && readAll(deskSessionFile(kDeskA)).find("desktop-" + asciiOf(kDeskA)) != std::string::npos; }, 25000);
+        return until([] { return deskTypedSaved(kDeskA); }, 25000);
     });
     add([] {
         const bool backedUp = g_untilOk;
@@ -1842,6 +1883,13 @@ void buildSteps()
     });
     add([] {
         HWND w = g_secondWnd;
+        if (!g_untilOk || !w)
+        {
+            DWORD code = 0;
+            if (g_second.hProcess) ::GetExitCodeProcess(g_second.hProcess, &code);
+            tlog(L"INFO D9 the window on that desktop: ready %d, window %p, process %ls (exit code %lu), %d Notepad++ window(s)",
+                 g_untilOk ? 1 : 0, static_cast<void*>(w), code == STILL_ACTIVE ? L"running" : L"ended", code, countNppWindows());
+        }
         pump(500);
         const std::wstring typed(kDeskTyped, kDeskTyped + sizeof(kDeskTyped) - 1);
         const std::wstring found = (g_untilOk && w) ? findTextInSecond(w, typed) : L"";
@@ -1870,6 +1918,7 @@ void buildSteps()
         focusEditor();
         return 100;
     });
+    addDocSyncSteps(add);
 
     // ---- global hotkey ---------------------------------------------------------------------------
     add([] {
@@ -2595,155 +2644,7 @@ void buildSteps()
         focusEditor();
         return until([] { return !tabMotionStats().overlayShown && !slideStats(curSci()).active; }, 2000);
     });
-    // ---- touchpad tab swipe ---------------------------------------------------------------------
-    add([] {
-        setModuleEnabled(M_SWIPE, true, false);
-        check(modules[M_SWIPE]->isEnabled(), L"SW0", L"touchpad tab swipe on (touchpad reports %ls)",
-              swipeStats().rawRegistered ? L"registered" : L"not available here");
-        views.activate(0, 0);
-        focusEditor();
-        pump(300);
-        g_swipeIdx = views.currentIndex(0);
-        g_swipeBefore = swipeStats();
-        // two fingers down, a tenth of a swipe to the right, and they stay down
-        swipeTestFingers(2);
-        swipeBy(views.sci(0), 80);
-        return until([] { return !swipeStats().active && !slideStats(views.sci(0)).active; }, 2000);
-    });
-    add([] {
-        const SwipeStats st = swipeStats();
-        const SlideStats sl = slideStats(views.sci(0));
-        check(g_untilOk && views.currentIndex(0) == g_swipeIdx + 1 && st.commits == g_swipeBefore.commits + 1 && st.lastDir == 1
-              && std::fabs(sl.fraction - 1.0f) < 0.001f, L"SW1",
-              L"a short swipe switches: the tab on the right slides all the way in, the fingers still down (tab %d -> %d, %d ms)",
-              g_swipeIdx, views.currentIndex(0), st.lastSettleMs);
-        check(st.lastSettleMs > 0 && st.lastSettleMs <= st.settleMs, L"SW1b", L"the slide takes no longer than a whole swipe's time (%d of %d ms)",
-              st.lastSettleMs, st.settleMs);
-        // the same fingers go on, half a swipe further: one swipe, one tab
-        swipeBy(views.sci(0), 400);
-        settle(150);
-        check(views.currentIndex(0) == g_swipeIdx + 1 && swipeStats().commits == st.commits, L"SW2",
-              L"going on with the same swipe does not switch again (tab %d)", views.currentIndex(0));
-        swipeTestFingers(0);
-        pump(100);
-        // the next swipe: half way back to the left, then the fingers rest there
-        g_swipeBefore = swipeStats();
-        swipeTestFingers(2);
-        swipeBy(views.sci(0), -400);
-        pump(450);
-        return until([] { return !swipeStats().active && !slideStats(views.sci(0)).active; }, 2000);
-    });
-    add([] {
-        const SwipeStats st = swipeStats();
-        check(g_untilOk && views.currentIndex(0) == g_swipeIdx && st.lastDir == -1 && st.commits == g_swipeBefore.commits + 1, L"SW3",
-              L"stopping half way never undoes a swipe: the tab on the left stays (tab %d)", views.currentIndex(0));
-        swipeTestFingers(0);
-        pump(100);
-        // two quick flicks to the right, the second while the first still slides
-        g_swipeBefore = swipeStats();
-        swipeTestFingers(2);
-        swipeBy(views.sci(0), 80, 40, 6);
-        swipeTestFingers(0);
-        pump(20);
-        swipeTestFingers(2);
-        swipeBy(views.sci(0), 80, 40, 6);
-        swipeTestFingers(0);
-        return until([] { return !swipeStats().active && !slideStats(views.sci(0)).active; }, 2000);
-    });
-    add([] {
-        const SwipeStats st = swipeStats();
-        check(g_untilOk && views.currentIndex(0) == g_swipeIdx + 2 && st.commits == g_swipeBefore.commits + 2, L"SW4",
-              L"two quick flicks, the second before the first slide ends: two tabs on (tab %d from %d;%ls)", views.currentIndex(0), g_swipeIdx, st.trace.c_str());
-        views.activate(0, 0);
-        pump(300);
-        // the first tab: there is nothing on the left
-        const SwipeStats before = swipeStats();
-        swipeTestFingers(2);
-        swipeBy(views.sci(0), -480);
-        const bool moved = slideStats(views.sci(0)).active;
-        swipeTestFingers(0);
-        pump(200);
-        check(!moved && views.currentIndex(0) == 0 && swipeStats().edges == before.edges + 1 && swipeStats().slides == before.slides, L"SW6",
-              L"swiping left on the first tab does nothing");
-        // no precision touchpad (an older driver): a pause is letting go
-        swipeTestFingers(-1);
-        pump(300);
-        g_swipeBefore = swipeStats();
-        swipeBy(views.sci(0), 560, 35);
-        return until([] { return !swipeStats().active && !slideStats(views.sci(0)).active; }, 2000);
-    });
-    add([] {
-        const SwipeStats st = swipeStats();
-        check(g_untilOk && views.currentIndex(0) == 1 && st.commits == g_swipeBefore.commits + 1, L"SW7",
-              L"without touchpad reports a pause in the swipe lets go (tab %d;%ls)", views.currentIndex(0), st.trace.c_str());
-        // a mouse's tilt wheel: one notch, one tab
-        pump(300);
-        const SwipeStats before = swipeStats();
-        HWND s = views.sci(0);
-        RECT r; ::GetWindowRect(s, &r);
-        ::SendMessageW(s, WM_MOUSEHWHEEL, MAKEWPARAM(0, WHEEL_DELTA), MAKELPARAM((r.left + r.right) / 2, (r.top + r.bottom) / 2));
-        pump(50);
-        check(views.currentIndex(0) == 2 && swipeStats().notches == before.notches + 1, L"SW8", L"tilt wheel right: the next tab at once (tab %d)", views.currentIndex(0));
-        pump(300);
-        // a long line that scrolls sideways: the swipe scrolls it
-        nppMsg(NPPM_MENUCOMMAND, 0, IDM_FILE_NEW);
-        pump(150);
-        s = views.sci(0);
-        sci(s, SCI_SETWRAPMODE, SC_WRAP_NONE);
-        std::string line(3000, 'x');
-        sci(s, SCI_SETTEXT, 0, reinterpret_cast<LPARAM>(line.c_str()));
-        sci(s, SCI_GOTOPOS, 0);
-        sci(s, SCI_SETXOFFSET, 0);
-        settle(100);
-        g_swipeIdx = views.currentIndex(0);
-        g_swipeBefore = swipeStats();
-        swipeTestFingers(2);
-        swipeBy(s, -240);   // toward the left tab, which scrolls the text to the right
-        settle(60);
-        return 100;
-    });
-    add([] {
-        HWND s = views.sci(0);
-        const SwipeStats st = swipeStats();
-        const intptr_t x = sci(s, SCI_GETXOFFSET);
-        check(x > 0 && !slideStats(s).active && views.currentIndex(0) == g_swipeIdx && st.textScrolls == g_swipeBefore.textScrolls + 1, L"SW9",
-              L"where the line scrolls sideways the swipe scrolls it (x offset %d), no tab moves", static_cast<int>(x));
-        swipeTestFingers(0);
-        pump(300);
-        // over the tab bar it switches anyway
-        swipeTestFingers(2);
-        swipeOverTab(-560);
-        swipeTestFingers(0);
-        return until([] { return !swipeStats().active && !slideStats(views.sci(0)).active; }, 2000);
-    });
-    add([] {
-        check(g_untilOk && views.currentIndex(0) == g_swipeIdx - 1 && swipeStats().commits == g_swipeBefore.commits + 1, L"SW10",
-              L"over the tab bar the swipe switches tabs even where the line could scroll (tab %d from %d, under the pointer: %ls;%ls)", views.currentIndex(0), g_swipeIdx, g_underTab.c_str(), swipeStats().trace.c_str());
-        // the new tab goes again
-        views.activate(0, g_swipeIdx);
-        pump(100);
-        HWND s = views.sci(0);
-        sci(s, SCI_SETTEXT, 0, reinterpret_cast<LPARAM>(""));
-        sci(s, SCI_EMPTYUNDOBUFFER);
-        sci(s, SCI_SETSAVEPOINT);
-        nppMsg(NPPM_MENUCOMMAND, 0, IDM_FILE_CLOSE);
-        pump(200);
-        // off: a swipe does what Notepad++ does without KEX
-        setModuleEnabled(M_SWIPE, false, false);
-        views.activate(0, 0);
-        pump(100);
-        const SwipeStats before = swipeStats();
-        swipeTestFingers(2);
-        swipeBy(views.sci(0), 560);
-        pump(300);
-        check(views.currentIndex(0) == 0 && !slideStats(views.sci(0)).active && swipeStats().gestures == before.gestures, L"SW11",
-              L"touchpad tab swipe off: swiping does not switch tabs");
-        setModuleEnabled(M_SWIPE, true, false);
-        swipeTestFingers(-1);
-        switchTo(L"a.cpp");
-        focusEditor();
-        return 200;
-    });
+    addSwipeSteps(add);
     add([] {
         // copy: the selection flashes once
         HWND s = curSci();
@@ -4403,6 +4304,244 @@ void addOwnSpeedSteps(const StepAdder& add)
 
 // Motions that did not play on the user's PC (round 11): a line moved past or as a wrapped line, a tab closed and
 // opened with the tab bar showing its scroll arrows, and the quick note opening where it was left.
+// The touchpad tab swipe. Run alone with KexSuite_only=swipe (on Windows too, where the views draw as they do
+// there): needs a.cpp and at least three tabs in the first view.
+void addSwipeSteps(const StepAdder& add)
+{
+    // ---- touchpad tab swipe ---------------------------------------------------------------------
+    add([] {
+        setModuleEnabled(M_SWIPE, true, false);
+        check(modules[M_SWIPE]->isEnabled(), L"SW0", L"touchpad tab swipe on (touchpad reports %ls)",
+              swipeStats().rawRegistered ? L"registered" : L"not available here");
+        views.activate(0, 0);
+        focusEditor();
+        pump(300);
+        g_swipeIdx = views.currentIndex(0);
+        g_swipeBefore = swipeStats();
+        // two fingers down, half a swipe to the right
+        swipeTestFingers(2);
+        swipeBy(views.sci(0), 400);
+        settle(150);
+        return 100;
+    });
+    add([] {
+        HWND s = views.sci(0);
+        const SwipeStats st = swipeStats();
+        const SlideStats sl = slideStats(s);
+        check(st.holding && sl.active && std::fabs(sl.fraction - 0.5f) < 0.02f && views.currentIndex(0) == g_swipeIdx + 1 && st.lastDir == 1, L"SW1",
+              L"half a swipe: the tab on the right follows the fingers half way in (at %.2f, tab %d -> %d)", sl.fraction, g_swipeIdx, views.currentIndex(0));
+        return shot(L"tab-swipe-half-way");
+    });
+    add([] {
+        pump(450);   // the fingers rest on the pad: no wheel messages, the slide stays
+        const SlideStats sl = slideStats(views.sci(0));
+        check(swipeStats().holding && sl.active && std::fabs(sl.fraction - 0.5f) < 0.02f, L"SW2",
+              L"fingers resting: the slide holds where they left it (%.2f after 450 ms)", sl.fraction);
+        // back to 0.3, then let go: it still switches
+        swipeBy(views.sci(0), -160);
+        settle(150);   // and rest there
+        const float back = slideStats(views.sci(0)).fraction;
+        swipeTestFingers(0);
+        check(std::fabs(back - 0.3f) < 0.02f, L"SW3a", L"the slide follows the fingers back (%.2f)", back);
+        return until([] { return !swipeStats().active && !slideStats(views.sci(0)).active; }, 2000);
+    });
+    add([] {
+        const SwipeStats st = swipeStats();
+        const SlideStats sl = slideStats(views.sci(0));
+        check(g_untilOk && views.currentIndex(0) == g_swipeIdx + 1 && st.commits == g_swipeBefore.commits + 1 && st.cancels == g_swipeBefore.cancels
+              && std::fabs(sl.fraction - 1.0f) < 0.001f, L"SW3",
+              L"letting go part way never goes back: the tab on the right glides the rest of the way in (tab %d, last frame at %.2f, %d ms)",
+              views.currentIndex(0), sl.fraction, st.lastSettleMs);
+        check(st.lastSettleMs > 0 && st.lastSettleMs <= st.settleMs, L"SW3b", L"the rest of the way takes no longer than a whole swipe's time (%d of %d ms)",
+              st.lastSettleMs, st.settleMs);
+        // fingers that bring the slide all the way back before lifting: the tab stays as it was
+        swipeTestFingers(0);
+        pump(100);
+        g_swipeBefore = swipeStats();
+        swipeTestFingers(2);
+        swipeBy(views.sci(0), -320);
+        settle(40);
+        swipeBy(views.sci(0), 300);
+        settle(150);
+        swipeTestFingers(0);
+        return until([] { return !swipeStats().active && !slideStats(views.sci(0)).active; }, 2000);
+    });
+    add([] {
+        const SwipeStats st = swipeStats();
+        check(g_untilOk && views.currentIndex(0) == g_swipeIdx + 1 && st.cancels == g_swipeBefore.cancels + 1 && st.commits == g_swipeBefore.commits,
+              L"SW4", L"fingers that bring the slide back to the start and lift: the tab stays (tab %d;%ls)", views.currentIndex(0), st.trace.c_str());
+        // three quick flicks, each while the last still glides in: right, right, left
+        views.activate(0, 0);
+        pump(300);
+        g_swipeBefore = swipeStats();
+        const int units[] = { 80, 80, -80 };
+        for (int u : units)
+        {
+            swipeTestFingers(2);
+            swipeBy(views.sci(0), u, 40, 6);
+            swipeTestFingers(0);
+            pump(20);
+        }
+        return until([] { return !swipeStats().active && !slideStats(views.sci(0)).active; }, 2000);
+    });
+    add([] {
+        const SwipeStats st = swipeStats();
+        check(g_untilOk && views.currentIndex(0) == 1 && st.commits == g_swipeBefore.commits + 3 && st.cancels == g_swipeBefore.cancels, L"SW5",
+              L"three quick flicks, each before the last one lands: three switches, none held back (tab %d;%ls)", views.currentIndex(0), st.trace.c_str());
+        views.activate(0, 0);
+        pump(300);
+        // the first tab: there is nothing on the left
+        const SwipeStats before = swipeStats();
+        swipeTestFingers(2);
+        swipeBy(views.sci(0), -480);
+        const bool moved = slideStats(views.sci(0)).active;
+        swipeTestFingers(0);
+        pump(200);
+        check(!moved && views.currentIndex(0) == 0 && swipeStats().edges == before.edges + 1 && swipeStats().slides == before.slides, L"SW6",
+              L"swiping left on the first tab does nothing");
+        // no precision touchpad (an older driver): a pause is letting go, and it still switches from part way
+        swipeTestFingers(-1);
+        pump(300);
+        g_swipeBefore = swipeStats();
+        swipeBy(views.sci(0), 240, 40, 35);
+        return until([] { return !swipeStats().active && !slideStats(views.sci(0)).active; }, 2000);
+    });
+    add([] {
+        const SwipeStats st = swipeStats();
+        check(g_untilOk && views.currentIndex(0) == 1 && st.commits == g_swipeBefore.commits + 1 && st.cancels == g_swipeBefore.cancels, L"SW7",
+              L"without touchpad reports a pause a third of the way lets go, and the switch finishes (tab %d;%ls)", views.currentIndex(0), st.trace.c_str());
+        // a slow swipe, its wheel messages far apart but under the pause: one swipe, one tab
+        pump(300);
+        g_swipeBefore = swipeStats();
+        swipeBy(views.sci(0), 560, 40, 60);
+        return until([] { return !swipeStats().active && !slideStats(views.sci(0)).active; }, 3000);
+    });
+    add([] {
+        const SwipeStats st = swipeStats();
+        check(g_untilOk && views.currentIndex(0) == 2 && st.commits == g_swipeBefore.commits + 1, L"SW7b",
+              L"without touchpad reports a slow swipe moves one tab (tab %d;%ls)", views.currentIndex(0), st.trace.c_str());
+        // two quick swipes to the left, the second while the first glides in
+        pump(300);
+        g_swipeBefore = swipeStats();
+        swipeBy(views.sci(0), -160, 40, 8);
+        pump(200);
+        swipeBy(views.sci(0), -160, 40, 8);
+        return until([] { return !swipeStats().active && !slideStats(views.sci(0)).active; }, 2000);
+    });
+    add([] {
+        const SwipeStats st = swipeStats();
+        check(g_untilOk && views.currentIndex(0) == 0 && st.commits == g_swipeBefore.commits + 2, L"SW7c",
+              L"without touchpad reports two quick swipes move two tabs (tab %d;%ls)", views.currentIndex(0), st.trace.c_str());
+        // a mouse's tilt wheel: one notch, one tab
+        pump(300);
+        const SwipeStats before = swipeStats();
+        HWND s = views.sci(0);
+        RECT r; ::GetWindowRect(s, &r);
+        const LPARAM at = MAKELPARAM((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+        ::SendMessageW(s, WM_MOUSEHWHEEL, MAKEWPARAM(0, WHEEL_DELTA), at);
+        pump(50);
+        check(views.currentIndex(0) == 1 && swipeStats().notches == before.notches + 1, L"SW8", L"tilt wheel right: the next tab at once (tab %d)", views.currentIndex(0));
+        // two quick tilts: two tabs
+        pump(150);
+        ::SendMessageW(s, WM_MOUSEHWHEEL, MAKEWPARAM(0, WHEEL_DELTA), at);
+        pump(150);
+        ::SendMessageW(s, WM_MOUSEHWHEEL, MAKEWPARAM(0, static_cast<WORD>(-WHEEL_DELTA)), at);
+        pump(50);
+        check(views.currentIndex(0) == 1 && swipeStats().notches == before.notches + 3, L"SW8b", L"two quick tilts, right and left: both count (tab %d)", views.currentIndex(0));
+        pump(300);
+        // a long line that scrolls sideways: the swipe scrolls it
+        nppMsg(NPPM_MENUCOMMAND, 0, IDM_FILE_NEW);
+        pump(150);
+        s = views.sci(0);
+        sci(s, SCI_SETWRAPMODE, SC_WRAP_NONE);
+        std::string line(3000, 'x');
+        sci(s, SCI_SETTEXT, 0, reinterpret_cast<LPARAM>(line.c_str()));
+        sci(s, SCI_GOTOPOS, 0);
+        sci(s, SCI_SETXOFFSET, 0);
+        settle(100);
+        g_swipeIdx = views.currentIndex(0);
+        g_swipeBefore = swipeStats();
+        swipeTestFingers(2);
+        swipeBy(s, -240);   // toward the left tab, which scrolls the text to the right
+        settle(60);
+        return 100;
+    });
+    add([] {
+        HWND s = views.sci(0);
+        const SwipeStats st = swipeStats();
+        const intptr_t x = sci(s, SCI_GETXOFFSET);
+        check(x > 0 && !slideStats(s).active && views.currentIndex(0) == g_swipeIdx && st.textScrolls == g_swipeBefore.textScrolls + 1, L"SW9",
+              L"where the line scrolls sideways the swipe scrolls it (x offset %d), no tab moves", static_cast<int>(x));
+        swipeTestFingers(0);
+        pump(300);
+        // over the tab bar it switches anyway
+        swipeTestFingers(2);
+        swipeOverTab(-560);
+        swipeTestFingers(0);
+        return until([] { return !swipeStats().active && !slideStats(views.sci(0)).active; }, 2000);
+    });
+    add([] {
+        check(g_untilOk && views.currentIndex(0) == g_swipeIdx - 1 && swipeStats().commits == g_swipeBefore.commits + 1, L"SW10",
+              L"over the tab bar the swipe switches tabs even where the line could scroll (tab %d from %d, under the pointer: %ls;%ls)", views.currentIndex(0), g_swipeIdx, g_underTab.c_str(), swipeStats().trace.c_str());
+        // the new tab goes again
+        views.activate(0, g_swipeIdx);
+        pump(100);
+        HWND s = views.sci(0);
+        sci(s, SCI_SETTEXT, 0, reinterpret_cast<LPARAM>(""));
+        sci(s, SCI_EMPTYUNDOBUFFER);
+        sci(s, SCI_SETSAVEPOINT);
+        nppMsg(NPPM_MENUCOMMAND, 0, IDM_FILE_CLOSE);
+        pump(200);
+        // off: a swipe does what Notepad++ does without KEX
+        setModuleEnabled(M_SWIPE, false, false);
+        views.activate(0, 0);
+        pump(100);
+        const SwipeStats before = swipeStats();
+        swipeTestFingers(2);
+        swipeBy(views.sci(0), 560);
+        pump(300);
+        check(views.currentIndex(0) == 0 && !slideStats(views.sci(0)).active && swipeStats().gestures == before.gestures, L"SW11",
+              L"touchpad tab swipe off: swiping does not switch tabs");
+        setModuleEnabled(M_SWIPE, true, false);
+        swipeTestFingers(-1);
+        switchTo(L"a.cpp");
+        focusEditor();
+        return 200;
+    });
+    // The same through Windows' own input: wheel messages sent as input under the pointer, the way a touchpad's
+    // driver sends them (Notepad++ hands them to the window under the pointer), with no touchpad reports.
+    add([] {
+        views.activate(0, 0);
+        focusEditor();
+        pump(300);
+        RECT r; ::GetWindowRect(views.sci(0), &r);
+        mouseTo((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+        pump(100);
+        g_swipeBefore = swipeStats();
+        sendHWheel(40 * fingersRightSign(), 6, 10);   // fingers right, a little over a quarter of a swipe
+        return until([] { return !swipeStats().active && !slideStats(views.sci(0)).active; }, 2000);
+    });
+    add([] {
+        const SwipeStats st = swipeStats();
+        check(g_untilOk && views.currentIndex(0) == 1 && st.commits == g_swipeBefore.commits + 1, L"SW12",
+              L"a swipe through Windows' input switches to the next tab (tab %d;%ls)", views.currentIndex(0), st.trace.c_str());
+        // two quick ones, the second while the first glides in
+        g_swipeBefore = swipeStats();
+        sendHWheel(40 * fingersRightSign(), 4, 8);
+        pump(200);
+        sendHWheel(40 * fingersRightSign(), 4, 8);
+        return until([] { return !swipeStats().active && !slideStats(views.sci(0)).active; }, 2000);
+    });
+    add([] {
+        const SwipeStats st = swipeStats();
+        check(g_untilOk && views.currentIndex(0) == 3 && st.commits == g_swipeBefore.commits + 2, L"SW12b",
+              L"two quick swipes through Windows' input: two tabs on (tab %d;%ls)", views.currentIndex(0), st.trace.c_str());
+        switchTo(L"a.cpp");
+        focusEditor();
+        return 200;
+    });
+}
+
 void addRegressionSteps(const StepAdder& add)
 {
     add([] {
@@ -5158,6 +5297,268 @@ const char* demoText(const wchar_t* name)
     return n == L"main.c" ? kDemoMain : n == L"gpio.h" ? kDemoGpio : n == L"notes.txt" ? kDemoNotes : kDemoTodo;
 }
 
+// ---- the same file in several windows (DocSync.cpp). Run alone with KexSuite_only=docsync. ----------------
+// A second notepad++.exe on another (fake) desktop opens the same file; what one window does, the other must have.
+const wchar_t kDeskC[] = L"00000000-0000-0000-0000-0000000000c3";
+const UINT kCheckDocStatus = WM_USER + 106;   // NPPM_INTERNAL_CHECKDOCSTATUS: Notepad++ looks for files changed on disk
+intptr_t g_syncBuf = 0;
+DocSyncStats g_syncBefore;
+std::string g_syncWant;
+
+// the text of one of this window's buffers, shown or not
+std::string bufferText(intptr_t buf)
+{
+    static HWND h = ::CreateWindowExW(0, L"Scintilla", L"", WS_POPUP, 0, 0, 1, 1, nullptr, nullptr, hInst, nullptr);
+    const sptr_t doc = static_cast<sptr_t>(nppMsg(NPPM_KEX_GETBUFFERDOC, static_cast<WPARAM>(buf), 0));
+    std::string t;
+    if (!h || !doc) return t;
+    ::SendMessageW(h, SCI_SETDOCPOINTER, 0, doc);
+    const size_t n = static_cast<size_t>(::SendMessageW(h, SCI_GETLENGTH, 0, 0));
+    const char* p = reinterpret_cast<const char*>(::SendMessageW(h, SCI_GETCHARACTERPOINTER, 0, 0));
+    if (p) t.assign(p, n);
+    ::SendMessageW(h, SCI_SETDOCPOINTER, 0, 0);
+    return t;
+}
+// Notepad++'s own unsaved flag of a buffer (its tab, its backup), in this or another window
+bool bufferDirty(HWND nppWnd, intptr_t buf) { return (::SendMessageW(nppWnd, NPPM_KEX_SYNCEDBUFFER, static_cast<WPARAM>(buf), 0) & 2) != 0; }
+
+// the second window's view with `name` active in it (nullptr when it has no such tab)
+HWND secondShow(const wchar_t* name)
+{
+    HWND w = g_secondWnd;
+    for (int v = 0; w && v < 4; ++v)
+        for (int i = 0, n = static_cast<int>(::SendMessageW(w, NPPM_KEX_GETNBVIEWFILES, v, 0)); i < n; ++i)
+            if (::SendMessageW(w, NPPM_KEX_ACTIVATEDOC, v, i) && windowTitle(w).find(name) != std::wstring::npos)
+                return reinterpret_cast<HWND>(::SendMessageW(w, NPPM_KEX_GETVIEWSCINTILLA, v, 0));
+    return nullptr;
+}
+std::string secondText(HWND s)
+{
+    if (!s) return "<none>";
+    const int n = static_cast<int>(::SendMessageW(s, WM_GETTEXTLENGTH, 0, 0));
+    std::wstring w(static_cast<size_t>(n) + 1, L'\0');
+    ::SendMessageW(s, WM_GETTEXT, static_cast<WPARAM>(n + 1), reinterpret_cast<LPARAM>(&w[0]));
+    w.resize(wcslen(w.c_str()));
+    std::string a;
+    for (wchar_t c : w) a += static_cast<char>(c);
+    return a;
+}
+void typeChars(HWND s, const char* text) { for (const char* c = text; *c; ++c) ::SendMessageW(s, WM_CHAR, static_cast<WPARAM>(*c), 1); }
+// the first occurrence of `part` in `text` as a Scintilla position
+intptr_t posIn(const std::string& text, const char* part) { const size_t p = text.find(part); return p == std::string::npos ? -1 : static_cast<intptr_t>(p); }
+std::wstring wideOf(const std::string& a) { std::wstring w; for (char c : a) w += c == '\r' ? L'|' : c == '\n' ? L' ' : static_cast<wchar_t>(static_cast<unsigned char>(c)); return w; }
+HWND mainSyncView() { switchTo(L"s1.txt"); return curSci(); }
+// a dialog of this process showing (Notepad++'s "reload?" question); closed with No when there is one
+bool closeStrayDialog()
+{
+    struct Ctx { HWND found = nullptr; } c;
+    ::EnumThreadWindows(::GetCurrentThreadId(), [](HWND h, LPARAM l) -> BOOL {
+        wchar_t cls[16] = {};
+        if (::IsWindowVisible(h) && ::GetClassNameW(h, cls, 15) && !wcscmp(cls, L"#32770") && h != settingsDialog())
+            reinterpret_cast<Ctx*>(l)->found = h;
+        return TRUE;
+    }, reinterpret_cast<LPARAM>(&c));
+    if (c.found) ::PostMessageW(c.found, WM_COMMAND, IDNO, 0);
+    return c.found != nullptr;
+}
+
+void addDocSyncSteps(const StepAdder& add)
+{
+    add([] {
+        writeFile(path(L"s1.txt"), "line one\r\nline two\r\nline three\r\nline four\r\n");
+        open(L"s1.txt");
+        g_syncBuf = static_cast<intptr_t>(nppMsg(NPPM_GETCURRENTBUFFERID));
+        check(modules[M_DOCSYNC]->isEnabled() && docSyncStats().files >= 1, L"Y1",
+              L"\"A file open in several windows is the same everywhere\" is on and keeps %d open file(s) in step", docSyncStats().files);
+        removeDeskSession(kDeskC);
+        launchSecond(L"1", path(L"s1.txt"), kDeskC);
+        return until([] { return deskCopyReady(L"s1.txt", 1); }, 30000);
+    });
+    add([] {
+        // typed in the other window: here at once, and unsaved here too
+        HWND s = secondShow(L"s1.txt");
+        if (s) { ::SendMessageW(s, SCI_GOTOPOS, static_cast<WPARAM>(posIn(secondText(s), "line four") + 9), 0); typeChars(s, " from B"); }
+        g_syncWant = "line one\r\nline two\r\nline three\r\nline four from B\r\n";
+        return until([] { return bufferText(g_syncBuf) == g_syncWant; }, 6000);
+    });
+    add([] {
+        const bool got = g_untilOk;
+        check(got && bufferDirty(npp._nppHandle, g_syncBuf), L"Y2",
+              L"typed in the window on another desktop: the same file here has it within moments, and is unsaved here too (\"%ls\")",
+              wideOf(bufferText(g_syncBuf)).c_str());
+        // typed here: there at once
+        HWND v = mainSyncView();
+        sci(v, SCI_GOTOPOS, 0);
+        typeChars(v, "A: ");
+        g_syncWant = "A: line one\r\nline two\r\nline three\r\nline four from B\r\n";
+        return until([] { return secondText(secondShow(L"s1.txt")) == g_syncWant; }, 6000);
+    });
+    add([] {
+        check(g_untilOk, L"Y3", L"typed here: the other window has it too (\"%ls\")", wideOf(secondText(secondShow(L"s1.txt"))).c_str());
+        // saved there: saved here, without a question, and the file has the text
+        g_syncBefore = docSyncStats();
+        ::SendMessageW(g_secondWnd, NPPM_SAVECURRENTFILE, 0, 0);
+        return until([] { return !bufferDirty(npp._nppHandle, g_syncBuf) && !sci(mainSyncView(), SCI_GETMODIFY); }, 6000);
+    });
+    add([] {
+        const bool clean = g_untilOk;
+        ::PostMessageW(npp._nppHandle, kCheckDocStatus, 0, 0);   // as when the window is activated
+        pump(800);
+        const bool asked = closeStrayDialog();
+        pump(200);
+        check(clean && !asked && readAll(path(L"s1.txt")) == g_syncWant && bufferText(g_syncBuf) == g_syncWant, L"Y4",
+              L"saved in the other window: saved here too (%d), no \"reload?\" question (%d), the file and both windows have the same text",
+              clean ? 1 : 0, asked ? 1 : 0);
+        // the same while this window was too busy to hear of it: Notepad++ finds the file changed, and the core asks first
+        docSyncTestPause(true);
+        HWND s = secondShow(L"s1.txt");
+        ::SendMessageW(s, SCI_GOTOPOS, static_cast<WPARAM>(posIn(secondText(s), "line three") + 10), 0);
+        typeChars(s, " again");
+        ::SendMessageW(g_secondWnd, NPPM_SAVECURRENTFILE, 0, 0);
+        g_syncWant = "A: line one\r\nline two\r\nline three again\r\nline four from B\r\n";
+        return until([] { return readAll(path(L"s1.txt")) == g_syncWant; }, 6000);
+    });
+    add([] {
+        const bool saved = g_untilOk;
+        g_syncBefore = docSyncStats();
+        docSyncTestPause(false);
+        ::PostMessageW(npp._nppHandle, kCheckDocStatus, 0, 0);   // before the sync's timer: Notepad++ checks the file first
+        pump(800);
+        const bool asked = closeStrayDialog();
+        pump(300);
+        const DocSyncStats st = docSyncStats();
+        check(saved && !asked && bufferText(g_syncBuf) == g_syncWant && !bufferDirty(npp._nppHandle, g_syncBuf), L"Y5",
+              L"saved by the other window while this one wasn't syncing: no \"reload?\" question (%d), the new text is here and saved (core hook used %d time(s))",
+              asked ? 1 : 0, st.reloadsSaved - g_syncBefore.reloadsSaved);
+        // this window asleep (hung, or the PC slept) while both edit different lines: both edits stay
+        docSyncTestPause(true);
+        HWND v = mainSyncView();
+        sci(v, SCI_GOTOPOS, static_cast<WPARAM>(posIn(bufferText(g_syncBuf), "line two")));
+        typeChars(v, "M: ");
+        HWND s = secondShow(L"s1.txt");
+        ::SendMessageW(s, SCI_GOTOPOS, static_cast<WPARAM>(posIn(secondText(s), "line four from B") + 16), 0);
+        typeChars(s, " and more");
+        return 700;
+    });
+    add([] {
+        docSyncTestPause(false);
+        g_syncWant = "A: line one\r\nM: line two\r\nline three again\r\nline four from B and more\r\n";
+        return until([] { return bufferText(g_syncBuf) == g_syncWant && secondText(secondShow(L"s1.txt")) == g_syncWant; }, 8000);
+    });
+    add([] {
+        check(g_untilOk, L"Y6", L"edits made in both windows while one was asleep: merged, both kept, in both windows (\"%ls\" / \"%ls\")",
+              wideOf(bufferText(g_syncBuf)).c_str(), wideOf(secondText(secondShow(L"s1.txt"))).c_str());
+        // the same word changed differently in both: neither is lost
+        g_syncBefore = docSyncStats();
+        docSyncTestPause(true);
+        HWND v = mainSyncView();
+        const intptr_t a = posIn(bufferText(g_syncBuf), "one");
+        sci(v, SCI_SETSEL, static_cast<WPARAM>(a), a + 3);
+        typeChars(v, "MAIN");
+        HWND s = secondShow(L"s1.txt");
+        const intptr_t b = posIn(secondText(s), "one");
+        ::SendMessageW(s, SCI_SETSEL, static_cast<WPARAM>(b), b + 3);
+        typeChars(s, "SECOND");
+        return 700;
+    });
+    add([] {
+        docSyncTestPause(false);
+        g_syncWant = "A: line SECOND\r\nA: line MAIN\r\nM: line two\r\nline three again\r\nline four from B and more\r\n";
+        return until([] { return bufferText(g_syncBuf) == g_syncWant && secondText(secondShow(L"s1.txt")) == g_syncWant; }, 8000);
+    });
+    add([] {
+        const DocSyncStats st = docSyncStats();
+        check(g_untilOk && st.conflicts > g_syncBefore.conflicts, L"Y7",
+              L"the same word changed in both windows at once: both lines kept (the other window's first), the same in both (\"%ls\"), told so (%d)",
+              wideOf(bufferText(g_syncBuf)).c_str(), st.conflicts - g_syncBefore.conflicts);
+        // token styles: coloured and bold here, there too
+        HWND v = mainSyncView();
+        const intptr_t a = posIn(bufferText(g_syncBuf), "three");
+        sci(v, SCI_SETSEL, static_cast<WPARAM>(a), a + 5);
+        tokCommand(IDM_SEARCH_MARKALLEXT1);
+        tokCommand(static_cast<UINT>(tokenCommandId(0)));   // Bold
+        sci(v, SCI_GOTOPOS, 0);
+        return until([] {
+            HWND s = secondShow(L"s1.txt");
+            return s && ::SendMessageW(s, SCI_INDICATORVALUEAT, 25, posIn(secondText(s), "three")) == kTokValue;
+        }, 6000);
+    });
+    add([] {
+        HWND s = secondShow(L"s1.txt");
+        const intptr_t a = posIn(secondText(s), "three");
+        if (s) ::SendMessageW(s, SCI_COLOURISE, 0, -1);
+        pump(300);
+        const LRESULT weight = s ? ::SendMessageW(s, SCI_STYLEGETWEIGHT, ::SendMessageW(s, SCI_GETSTYLEAT, a + 1, 0) & 0xFF, 0) : 0;
+        check(g_untilOk && weight >= SC_WEIGHT_BOLD, L"Y8", L"\"three\" coloured and bold here: coloured (%d) and bold (weight %d) in the other window too",
+              g_untilOk ? 1 : 0, static_cast<int>(weight));
+        // and the other way: italic and the 2nd colour there, here too
+        const intptr_t b = posIn(secondText(s), "two");
+        ::SendMessageW(s, SCI_SETSEL, static_cast<WPARAM>(b), b + 3);
+        ::SendMessageW(g_secondWnd, WM_COMMAND, IDM_SEARCH_MARKALLEXT2, 0);
+        ::SendMessageW(g_secondWnd, WM_COMMAND, static_cast<WPARAM>(tokenCommandId(1)), 0);   // Italic (the same command id there)
+        return until([] { return sci(mainSyncView(), SCI_INDICATORVALUEAT, 24, posIn(bufferText(g_syncBuf), "two")) == kTokValue; }, 6000);
+    });
+    add([] {
+        HWND v = mainSyncView();
+        const intptr_t b = posIn(bufferText(g_syncBuf), "two");
+        sci(v, SCI_COLOURISE, 0, -1);
+        pump(300);
+        const LRESULT italic = sci(v, SCI_STYLEGETITALIC, sci(v, SCI_GETSTYLEAT, b + 1) & 0xFF);
+        check(g_untilOk && italic, L"Y9", L"\"two\" given the 2nd colour and italic there: here too (colour %d, italic %d)", g_untilOk ? 1 : 0, static_cast<int>(italic));
+        // the other window ends (crashes); this one has unsaved edits; a new window with the file gets them, not the file's older text
+        closeSecond(true);
+        pump(200);
+        const int writesBefore = docSyncStats().writes;
+        sci(v, SCI_DOCUMENTEND);
+        typeChars(v, "unsaved here");
+        pump(400);
+        typeChars(v, "!");
+        pump(1300);   // past the next poll
+        check(docSyncStats().writes == writesBefore, L"Y9b",
+              L"the file open in this window only: typing writes nothing to share (%d write(s)); it goes out when another window opens the file",
+              docSyncStats().writes - writesBefore);
+        g_syncWant = bufferText(g_syncBuf);
+        removeDeskSession(kDeskC);
+        launchSecond(L"1", path(L"s1.txt"), kDeskC);
+        return until([] { return deskCopyReady(L"s1.txt", 1) && secondText(secondShow(L"s1.txt")) == g_syncWant; }, 30000);
+    });
+    add([] {
+        HWND s = secondShow(L"s1.txt");
+        const intptr_t a = posIn(secondText(s), "three");
+        const bool coloured = s && ::SendMessageW(s, SCI_INDICATORVALUEAT, 25, a) == kTokValue;
+        check(g_untilOk && coloured, L"Y10", L"a window opened later takes this window's unsaved text (not the older file) and its token styles (\"%ls\")",
+              wideOf(secondText(s)).c_str());
+        // closed there without saving (its "Save?" answered No): the text stays here, still unsaved
+        ::PostMessageW(g_secondWnd, NPPM_MENUCOMMAND, 0, IDM_FILE_CLOSE);
+        HWND ask = nullptr;
+        waitFor([&ask] {
+            ask = nullptr;
+            HWND h = nullptr;
+            while ((h = ::FindWindowExW(nullptr, h, L"#32770", nullptr)) != nullptr)
+            {
+                DWORD pid = 0;
+                ::GetWindowThreadProcessId(h, &pid);
+                if (pid == g_second.dwProcessId && ::IsWindowVisible(h)) ask = h;
+            }
+            return ask != nullptr;
+        }, 5000);
+        if (ask) ::PostMessageW(ask, WM_COMMAND, IDNO, 0);
+        pump(800);
+        check(ask && bufferText(g_syncBuf) == g_syncWant && bufferDirty(npp._nppHandle, g_syncBuf), L"Y11",
+              L"the file closed unsaved in the other window (asked: %d): this window keeps its text, unsaved", ask ? 1 : 0);
+        closeSecond(true);
+        pump(300);
+        removeDeskSession(kDeskC);
+        ::DeleteFileW((settings.dir() + L"\\kex-desktop-" + kDeskC + L".log").c_str());
+        // tidy up: the file goes without a question
+        HWND v = mainSyncView();
+        sci(v, SCI_SETSAVEPOINT);
+        nppMsg(NPPM_MENUCOMMAND, 0, IDM_FILE_CLOSE);
+        pump(200);
+        return 100;
+    });
+}
+
 void addDemoSteps(const StepAdder& add)
 {
     // ---- setup: a window the size of the old GIFs, the scenes' documents ---------------------------------
@@ -5448,6 +5849,30 @@ void selfTestStart(const std::wstring& args)
         const size_t e = args.find(L';', demo);
         g_demoScenes = args.substr(demo + 14, e == std::wstring::npos ? std::wstring::npos : e - demo - 14);
         addDemoSteps([](std::function<int()> f) { g_steps.push_back(std::move(f)); });
+    }
+    else if (args.find(L"KexSuite_only=swipe") != std::wstring::npos)
+    {
+        // just the touchpad swipe, in four files of its own
+        auto add = [](std::function<int()> f) { g_steps.push_back(std::move(f)); };
+        add([] {
+            ::MoveWindow(npp._nppHandle, 20, 16, 960, 660, TRUE);
+            writeFile(path(L"a.cpp"), kCpp);
+            writeFile(path(L"b.py"), "# Python sample\r\nprint('KEX')\r\n");
+            writeFile(path(L"c.txt"), "c.txt - plain text\r\nsecond line of c\r\n");
+            writeFile(path(L"d.txt"), "d.txt - plain text\r\nanother file\r\n");
+            for (const wchar_t* f : { L"a.cpp", L"b.py", L"c.txt", L"d.txt" }) open(f);
+            return 500;
+        });
+        addSwipeSteps(add);
+        add([] { swipeTestFingers(-1); tlog(L"RESULT %d passed, %d failed", g_pass, g_fail); tlog(L"DONE"); g_done = true; return 0; });
+    }
+    else if (args.find(L"KexSuite_only=docsync") != std::wstring::npos)
+    {
+        // just the same file in two windows
+        auto add = [](std::function<int()> f) { g_steps.push_back(std::move(f)); };
+        add([] { ::MoveWindow(npp._nppHandle, 20, 16, 960, 660, TRUE); return 300; });
+        addDocSyncSteps(add);
+        add([] { tlog(L"RESULT %d passed, %d failed", g_pass, g_fail); tlog(L"DONE"); g_done = true; return 0; });
     }
     else if (args.find(L"KexSuite_only=") != std::wstring::npos)
     {

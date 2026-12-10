@@ -1,4 +1,4 @@
-From 23c54bbf73e3c9156b2a1f522ce968c015df9aa4 Mon Sep 17 00:00:00 2001
+From 2e704f51bafb564ea34524a47f80e0a7a33939b4 Mon Sep 17 00:00:00 2001
 From: KEX patch <noreply@anthropic.com>
 Date: Sun, 11 Oct 2026 15:07:35 +0000
 Subject: [PATCH] KEX: four views in a 2x2 grid, snap-out windows, built-in KEX
@@ -42,16 +42,24 @@ with that picture, so text stays sharp and nothing floats over other
 text. Each motion has its own time; any key, other edit, scroll or new
 size ends it at once, and one that comes right after another is skipped.
 
+A file open in several Notepad++ windows keeps one text (KEX suite,
+DocSync.cpp). NPPM_KEX_SYNCEDBUFFER lets the suite tell the core what a
+buffer is after it took another window's text (unsaved, or the file on
+disk now, with the file's time) and read the time of the text Notepad++
+last loaded or saved. Before Notepad++ offers to reload a file that
+changed on disk, it asks the suite (kexsuite::fileChangedOnDisk): a
+save by another window whose text this window has already is no change.
+
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_01KLNHuTvRwta8ebaSJBmh3h
 ---
  PowerEditor/gcc/makefile                      |    1 +
- PowerEditor/src/KexViews.cpp                  | 1350 +++++++++++++++
- PowerEditor/src/MISC/PluginsManager/KexApi.h  |   90 +
- .../src/MISC/PluginsManager/KexSuiteHost.h    |   74 +
+ PowerEditor/src/KexViews.cpp                  | 1377 +++++++++++++++
+ PowerEditor/src/MISC/PluginsManager/KexApi.h  |   99 ++
+ .../src/MISC/PluginsManager/KexSuiteHost.h    |   79 +
  .../MISC/PluginsManager/PluginsManager.cpp    |   72 +-
  .../src/MISC/PluginsManager/PluginsManager.h  |    7 +
- PowerEditor/src/Notepad_plus.cpp              |  523 +++---
+ PowerEditor/src/Notepad_plus.cpp              |  530 +++---
  PowerEditor/src/Notepad_plus.h                |   72 +-
  PowerEditor/src/Notepad_plus.rc               |    9 +-
  PowerEditor/src/Notepad_plus_Window.cpp       |    2 +-
@@ -91,7 +99,7 @@ Claude-Session: https://claude.ai/code/session_01KLNHuTvRwta8ebaSJBmh3h
  scintilla/win32/ScintillaWin.cxx              |  387 ++++-
  scintilla/win32/SurfaceD2D.cxx                |   59 +-
  scintilla/win32/SurfaceGDI.cxx                |   18 +-
- 46 files changed, 5156 insertions(+), 559 deletions(-)
+ 46 files changed, 5204 insertions(+), 559 deletions(-)
  create mode 100644 PowerEditor/src/KexViews.cpp
  create mode 100644 PowerEditor/src/MISC/PluginsManager/KexApi.h
  create mode 100644 PowerEditor/src/MISC/PluginsManager/KexSuiteHost.h
@@ -112,10 +120,10 @@ index 3f38aa9..849daf5 100644
  
 diff --git a/PowerEditor/src/KexViews.cpp b/PowerEditor/src/KexViews.cpp
 new file mode 100644
-index 0000000..095fd3c
+index 0000000..f3addac
 --- /dev/null
 +++ b/PowerEditor/src/KexViews.cpp
-@@ -0,0 +1,1350 @@
+@@ -0,0 +1,1377 @@
 +// This file is part of the KEX four-view patch for Notepad++.
 +//
 +// This program is free software: you can redistribute it and/or modify
@@ -1411,6 +1419,33 @@ index 0000000..095fd3c
 +			return reinterpret_cast<LRESULT>(MainFileManager.getBufferByID(id)->getDocument());
 +		}
 +
++		case NPPM_KEX_SYNCEDBUFFER:
++		{
++			const BufferID id = reinterpret_cast<BufferID>(wParam);
++			if (!id || MainFileManager.getBufferIndexByID(id) < 0)
++				return 0;
++			Buffer* buf = MainFileManager.getBufferByID(id);
++			if (lParam == KEX_SYNCED_GETTIME)
++			{
++				const FILETIME ft = buf->getLastModifiedFileTimestamp();
++				return static_cast<LRESULT>((static_cast<ULONGLONG>(ft.dwHighDateTime) << 32) | ft.dwLowDateTime);
++			}
++			if (lParam & KEX_SYNCED_ONDISK)
++			{
++				buf->updateTimeStamp();
++				buf->setUnsync(false);
++			}
++			if (lParam & KEX_SYNCED_SETDIRTY)
++			{
++				const bool dirty = (lParam & KEX_SYNCED_DIRTY) != 0;
++				if (dirty)
++					buf->setModifiedStatus(true); // backed up like any edit
++				if (buf->isDirty() != dirty)
++					buf->setDirty(dirty);
++			}
++			return 1 | (buf->isDirty() ? 2 : 0);
++		}
++
 +		case NPPM_KEX_SHOWPREFPAGE:
 +			kexsuite::showSettings(static_cast<int>(wParam)); // the KEX Settings window, on that page
 +			return TRUE;
@@ -1468,10 +1503,10 @@ index 0000000..095fd3c
 +}
 diff --git a/PowerEditor/src/MISC/PluginsManager/KexApi.h b/PowerEditor/src/MISC/PluginsManager/KexApi.h
 new file mode 100644
-index 0000000..c29ecda
+index 0000000..e88115f
 --- /dev/null
 +++ b/PowerEditor/src/MISC/PluginsManager/KexApi.h
-@@ -0,0 +1,90 @@
+@@ -0,0 +1,99 @@
 +// KexApi.h - messages added to Notepad++ by the KEX four-view patch.
 +//
 +// The patch gives Notepad++ four editing views (0 = main, 1 = second, 2 = third, 3 = fourth)
@@ -1562,12 +1597,21 @@ index 0000000..c29ecda
 +// The status bar's seventh part, after Notepad++'s six (STATUSBAR_DOC_TYPE .. STATUSBAR_TYPING_MODE): the folder
 +// button (KEX suite). Owner-drawn; no wider than the button, nothing when the button is off.
 +#define STATUSBAR_KEX_FOLDER          6
++// The same file open in several Notepad++ windows (KEX suite, DocSync.cpp) keeps one text: a window that takes another's
++// text into a buffer tells the core what that buffer now is. wParam: a BufferID, lParam: KEX_SYNCED_* flags.
++// LRESULT: 0 if there is no such buffer, else 1 | 2 when the buffer is unsaved (as it is after the call); with
++// KEX_SYNCED_GETTIME alone, the file time (FILETIME as a 64-bit number) of the text Notepad++ last loaded or saved.
++#define NPPM_KEX_SYNCEDBUFFER         (KEX_USER + 22)
++#define KEX_SYNCED_SETDIRTY           1   // set the buffer's unsaved state to KEX_SYNCED_DIRTY (its tab, its backup)
++#define KEX_SYNCED_DIRTY              2
++#define KEX_SYNCED_ONDISK             4   // its text is the file on disk now: take the file's time, no "reload?" for it
++#define KEX_SYNCED_GETTIME            8
 diff --git a/PowerEditor/src/MISC/PluginsManager/KexSuiteHost.h b/PowerEditor/src/MISC/PluginsManager/KexSuiteHost.h
 new file mode 100644
-index 0000000..ba02644
+index 0000000..b1a7d03
 --- /dev/null
 +++ b/PowerEditor/src/MISC/PluginsManager/KexSuiteHost.h
-@@ -0,0 +1,74 @@
+@@ -0,0 +1,79 @@
 +// KexSuiteHost.h - the KEX suite (falling letters, smooth caret, quick note, F12 hover tabs, tab
 +// snapping, the same Notepad++ on every virtual desktop, the glass text area, live token styles) is built into notepad++.exe. Its sources
 +// live in PowerEditor/src/KexSuite (kex-patch.sh copies them in from the KEX repository's suite/
@@ -1640,6 +1684,11 @@ index 0000000..ba02644
 +// The first Notepad++ (none running): the session of the window last used on this desktop, in key. false: the main
 +// session, as always.
 +bool desktopFirstSession(const wchar_t* settingsDir, wchar_t* key, int keyLen);
++
++// A file open in this window changed on disk (Notepad++ is about to offer to reload it). true: another Notepad++ window
++// with the same file open saved it, and this window has that text already (the suite keeps them in step), so there is
++// nothing to reload and nothing to ask.
++bool fileChangedOnDisk(void* bufferId);
 +}
 +#endif
 diff --git a/PowerEditor/src/MISC/PluginsManager/PluginsManager.cpp b/PowerEditor/src/MISC/PluginsManager/PluginsManager.cpp
@@ -1828,7 +1877,7 @@ index 5255325..8ab2af2 100644
  	bool relayPluginMessages(UINT Message, WPARAM wParam, LPARAM lParam);
  
 diff --git a/PowerEditor/src/Notepad_plus.cpp b/PowerEditor/src/Notepad_plus.cpp
-index 966430e..0e14e9c 100644
+index 966430e..d4a6ac9 100644
 --- a/PowerEditor/src/Notepad_plus.cpp
 +++ b/PowerEditor/src/Notepad_plus.cpp
 @@ -188,6 +188,8 @@ static constexpr ToolBarButtonUnit toolBarIcons[]{
@@ -2695,7 +2744,21 @@ index 966430e..0e14e9c 100644
  
  	//Only event that applies to non-active Buffers
  	if (mask & BufferChangeStatus)
-@@ -6941,9 +7008,9 @@ void Notepad_plus::notifyBufferChanged(Buffer * buffer, int mask)
+@@ -6913,6 +6980,13 @@ void Notepad_plus::notifyBufferChanged(Buffer * buffer, int mask)
+ 				if (buffer->isMonitoringOn())
+ 					break;
+ 
++				if (kexsuite::fileChangedOnDisk(buffer->getID())) // KEX: saved by another window with this file, whose text this one has
++				{
++					buffer->updateTimeStamp();
++					buffer->setUnsync(false);
++					break;
++				}
++
+ 				bool autoUpdate = (nppGUI._fileAutoDetection & cdAutoUpdate) ? true : false;
+ 				if (!autoUpdate || buffer->isDirty())
+ 				{
+@@ -6941,9 +7015,9 @@ void Notepad_plus::notifyBufferChanged(Buffer * buffer, int mask)
  				buffer->setUnsync(false);
  
  				doReload(buffer->getID(), false);
@@ -2707,7 +2770,7 @@ index 966430e..0e14e9c 100644
  				}
  
  				break;
-@@ -6969,6 +7036,15 @@ void Notepad_plus::notifyBufferChanged(Buffer * buffer, int mask)
+@@ -6969,6 +7043,15 @@ void Notepad_plus::notifyBufferChanged(Buffer * buffer, int mask)
  					_subEditView.setPositionRestoreNeeded(false);
  					_subEditView.execute(SCI_DOCUMENTEND);
  				}
@@ -2723,7 +2786,7 @@ index 966430e..0e14e9c 100644
  
  				break;
  			}
-@@ -6994,7 +7070,11 @@ void Notepad_plus::notifyBufferChanged(Buffer * buffer, int mask)
+@@ -6994,7 +7077,11 @@ void Notepad_plus::notifyBufferChanged(Buffer * buffer, int mask)
  					{
  						//close in both views, doing current view last since that has to remain opened
  						bool isSnapshotMode = nppGUI.isSnapshotMode();
@@ -2736,7 +2799,7 @@ index 966430e..0e14e9c 100644
  						doClose(buffer->getID(), currentView(), isSnapshotMode);
  						return;
  					}
-@@ -7032,17 +7112,15 @@ void Notepad_plus::notifyBufferChanged(Buffer * buffer, int mask)
+@@ -7032,17 +7119,15 @@ void Notepad_plus::notifyBufferChanged(Buffer * buffer, int mask)
  	if (_pDocumentListPanel)
  		_pDocumentListPanel->setItemIconStatus(buffer);
  
@@ -2759,7 +2822,7 @@ index 966430e..0e14e9c 100644
  	if (mask & (BufferChangeDirty|BufferChangeFilename))
  	{
  		if (mask & BufferChangeFilename)
-@@ -7059,10 +7137,11 @@ void Notepad_plus::notifyBufferChanged(Buffer * buffer, int mask)
+@@ -7059,10 +7144,11 @@ void Notepad_plus::notifyBufferChanged(Buffer * buffer, int mask)
  	{
  		checkLangsMenu(-1);	//let Notepad++ do search for the item
  		setLangStatus(buffer->getLangType());
@@ -2775,7 +2838,7 @@ index 966430e..0e14e9c 100644
  
  		if (_pFuncList && (!_pFuncList->isClosed()) && _pFuncList->isVisible())
  			_pFuncList->reload(); // sync FL with the current buffer lang
-@@ -7097,15 +7176,10 @@ void Notepad_plus::notifyBufferActivated(BufferID bufid, int view)
+@@ -7097,15 +7183,10 @@ void Notepad_plus::notifyBufferActivated(BufferID bufid, int view)
  	Buffer * buf = MainFileManager.getBufferByID(bufid);
  	buf->increaseRecentTag();
  
@@ -2794,7 +2857,7 @@ index 966430e..0e14e9c 100644
  	}
  
  	if (view != currentView())
-@@ -7488,7 +7562,7 @@ Style * Notepad_plus::getStyleFromName(const wchar_t *styleName)
+@@ -7488,7 +7569,7 @@ Style * Notepad_plus::getStyleFromName(const wchar_t *styleName)
  
  bool Notepad_plus::noOpenedDoc() const
  {
@@ -2803,7 +2866,7 @@ index 966430e..0e14e9c 100644
  		return false;
  	if (_pDocTab->nbItem() == 1)
  	{
-@@ -8795,6 +8869,13 @@ void Notepad_plus::refreshDarkMode(bool resetStyle)
+@@ -8795,6 +8876,13 @@ void Notepad_plus::refreshDarkMode(bool resetStyle)
  
  		::SendMessage(_subEditView.getHSelf(), NPPM_INTERNAL_REFRESHDARKMODE, 0, 0);
  		::SendMessage(_mainEditView.getHSelf(), NPPM_INTERNAL_REFRESHDARKMODE, 0, 0);
@@ -2817,7 +2880,7 @@ index 966430e..0e14e9c 100644
  
  		::SendMessage(_mainDocTab.getHSelf(), NPPM_INTERNAL_REFRESHDARKMODE, 0, 0);
  		::SendMessage(_subDocTab.getHSelf(), NPPM_INTERNAL_REFRESHDARKMODE, 0, 0);
-@@ -9442,6 +9523,11 @@ void Notepad_plus::clearChangesHistory(int iView)
+@@ -9442,6 +9530,11 @@ void Notepad_plus::clearChangesHistory(int iView)
  		pViewToChange = &_subEditView;
  		pAnotherView = &_mainEditView;
  	}
@@ -2829,7 +2892,7 @@ index 966430e..0e14e9c 100644
  
  	Sci_Position pos = static_cast<Sci_Position>(::SendMessage(pViewToChange->getHSelf(), SCI_GETCURRENTPOS, 0, 0));
  	int chFlags = static_cast<int>(::SendMessage(pViewToChange->getHSelf(), SCI_GETCHANGEHISTORY, 0, 0));
-@@ -9453,6 +9539,11 @@ void Notepad_plus::clearChangesHistory(int iView)
+@@ -9453,6 +9546,11 @@ void Notepad_plus::clearChangesHistory(int iView)
  
  	checkUndoState();
  	pAnotherView->redraw(); // Prevent cloned document visual glitch on another view
@@ -2841,7 +2904,7 @@ index 966430e..0e14e9c 100644
  }
  
  // Based on https://github.com/notepad-plus-plus/notepad-plus-plus/issues/12248#issuecomment-1258561261.
-@@ -9641,7 +9732,7 @@ void Notepad_plus::changeReadOnlyUserModeForAllOpenedTabs(const bool ro)
+@@ -9641,7 +9739,7 @@ void Notepad_plus::changeReadOnlyUserModeForAllOpenedTabs(const bool ro)
  		return; // safety for FullReadOnlySavingForbidden mode, refuse to cease the R/O state
  
  	// make R/O changes in both views

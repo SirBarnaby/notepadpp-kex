@@ -104,24 +104,26 @@ IDD_KEX_PAGE_WINDOWS DIALOGEX 115, 10, 460, 205
 STYLE DS_SETFONT | DS_FIXEDSYS | DS_CONTROL | WS_CHILD
 FONT 8, "MS Shell Dlg", 0, 0, 0x1
 BEGIN
-    GROUPBOX        "A Notepad++ for each desktop", -1, 4, 4, 452, 66
+    GROUPBOX        "A Notepad++ for each desktop", -1, 4, 4, 452, 82
     AUTOCHECKBOX    "Starting Notepad++ on a desktop without one opens a new window there", IDC_D_EN, 12, 17, 262, 10
     LTEXT           "", IDC_D_STATUS, 280, 18, 168, 9
     LTEXT           "Tabs follow their window: a window moved to another desktop reopens there. A desktop without one gets a new window with a copy of the first one's tabs. KEX > Tabs in Other Windows shows the unsaved tabs of the other windows, by desktop.", -1, 12, 32, 436, 17
     LTEXT           "", IDC_D_INFO, 12, 54, 436, 9
+    AUTOCHECKBOX    "A file open in several windows is the same everywhere: edits, saves and token styles", IDC_DS_EN, 12, 69, 300, 10
+    LTEXT           "", IDC_DS_STATUS, 318, 70, 130, 9
 
-    GROUPBOX        "Glass text area", -1, 4, 76, 452, 104
-    AUTOCHECKBOX    "Windows' blur shows through the background of the text", IDC_G_EN, 12, 89, 214, 10
-    LTEXT           "", IDC_G_STATUS, 232, 90, 216, 9
-    LTEXT           "Style:", -1, 12, 107, 40, 8
-    COMBOBOX        IDC_G_STYLE, 58, 105, 92, 60, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
-    LTEXT           "Tint (%):", -1, 164, 107, 32, 8
-    EDITTEXT        IDC_G_TINT, 198, 105, 26, 12, ES_NUMBER
-    AUTOCHECKBOX    "Plain blur while the window moves (no acrylic lag)", IDC_G_SMOOTHMOVE, 238, 106, 210, 10
-    LTEXT           "Text edges:", -1, 12, 125, 44, 8
-    COMBOBOX        IDC_G_EDGES, 58, 123, 166, 60, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
-    AUTOCHECKBOX    "Margins too (line numbers, bookmarks, folding)", IDC_G_MARGINS, 238, 124, 200, 10
-    LTEXT           "", IDC_G_INFO, 12, 144, 436, 30
+    GROUPBOX        "Glass text area", -1, 4, 90, 452, 96
+    AUTOCHECKBOX    "Windows' blur shows through the background of the text", IDC_G_EN, 12, 101, 214, 10
+    LTEXT           "", IDC_G_STATUS, 232, 102, 216, 9
+    LTEXT           "Style:", -1, 12, 119, 40, 8
+    COMBOBOX        IDC_G_STYLE, 58, 117, 92, 60, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "Tint (%):", -1, 164, 119, 32, 8
+    EDITTEXT        IDC_G_TINT, 198, 117, 26, 12, ES_NUMBER
+    AUTOCHECKBOX    "Plain blur while the window moves (no acrylic lag)", IDC_G_SMOOTHMOVE, 238, 118, 210, 10
+    LTEXT           "Text edges:", -1, 12, 137, 44, 8
+    COMBOBOX        IDC_G_EDGES, 58, 135, 166, 60, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    AUTOCHECKBOX    "Margins too (line numbers, bookmarks, folding)", IDC_G_MARGINS, 238, 136, 200, 10
+    LTEXT           "", IDC_G_INFO, 12, 154, 436, 28
 
     LTEXT           "", IDC_SUMMARY, 4, 192, 452, 9
 END

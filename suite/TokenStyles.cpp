@@ -1206,6 +1206,7 @@ private:
         remember(d);
         for (HWND h : scisShowing(doc)) ::InvalidateRect(h, nullptr, FALSE);
         refreshPrefPages();
+        docSyncStylesChanged(doc);   // the same file in other windows gets them too
     }
 
     void docWork(sptr_t doc)
@@ -1404,6 +1405,7 @@ private:
         HWND h = views.sci(views.current());
         if (!h) return;
         rememberDoc(docOf(h), bufferPath(views.bufferId(views.current(), views.currentIndex(views.current()))));
+        docSyncStylesChanged(docOf(h));
     }
 
     // bold/italic are being taken away: lex again from the first occurrence there is now
@@ -1531,6 +1533,48 @@ private:
     }
 
 public:
+    // The same file open in another window (DocSync.cpp): what is styled in it, in the store's text format ("" for nothing)
+    std::wstring syncSnapshot(intptr_t buffer)
+    {
+        const sptr_t doc = static_cast<sptr_t>(nppMsg(NPPM_KEX_GETBUFFERDOC, static_cast<WPARAM>(buffer), 0));
+        const std::wstring path = bufferPath(buffer);
+        if (!doc || path.empty()) return L"";
+        const Stored st = snapshot(doc, path, path);
+        return st.rules.empty() && st.statics.empty() ? std::wstring() : storeText({ st });
+    }
+
+    // ... and that, from the other window, put on this window's buffer in place of what it had. The text is the same
+    // in both by then, so the single ranges land where they were there.
+    void syncApply(intptr_t buffer, const std::wstring& blob)
+    {
+        const sptr_t doc = static_cast<sptr_t>(nppMsg(NPPM_KEX_GETBUFFERDOC, static_cast<WPARAM>(buffer), 0));
+        const std::wstring path = bufferPath(buffer);
+        if (!doc || path.empty()) return;
+        const std::vector<Stored> parsed = parseStore(blob);
+        const Stored st = parsed.empty() ? Stored{} : parsed.front();
+        Doc& d = g_docs[doc];
+        d.buffer = buffer;
+        d.path = path;
+        withDoc(doc, [&](HWND h)
+        {
+            noteRelex(h, d);       // bold and italic there now are lexed again
+            clearOneOff(h, d);
+            const Sci s(h);
+            const intptr_t len = static_cast<intptr_t>(s(SCI_GETLENGTH));
+            const sptr_t cur = s(SCI_GETINDICATORCURRENT);
+            for (int i = 1; i <= 5; ++i) { s(SCI_SETINDICATORCURRENT, kIndicator[i]); s(SCI_INDICATORCLEARRANGE, 0, len); }
+            if (g_oneInd >= 0) { s(SCI_SETINDICATORCURRENT, g_oneInd); s(SCI_INDICATORCLEARRANGE, 0, len); }
+            s(SCI_SETINDICATORCURRENT, cur);
+            d.rules = st.rules;
+            d.codePage = -1;
+            const intptr_t first = applyStatics(s, d, st.statics);
+            if (first >= 0) d.relexFrom = std::min(d.relexFrom, first);
+        });
+        log(L"Live token styles: %d styled tokens and %d single ranges from another window for %ls", static_cast<int>(st.rules.size()),
+            static_cast<int>(st.statics.size()), path.c_str());
+        changed(doc, d, 0x3E, true);
+    }
+
     // Settings menu / desktop copy: the styles of every open tab, for a new window on another desktop
     void exportCopy(const std::wstring& file)
     {
@@ -1921,6 +1965,9 @@ int tokenMenuCommandId() { return g_menuCmd; }
 // A new window on another desktop (DesktopSync.cpp): the first window writes the styles of its tabs
 // next to the copy of them, the new one reads them before the copy's folder goes.
 void tokenExportCopy(const std::wstring& dir) { if (s_mod) s_mod->exportCopy(dir + L"\\kex-styles.txt"); }
+bool tokenSyncOn() { return s_mod != nullptr; }
+std::wstring tokenSyncSnapshot(intptr_t buffer) { return s_mod ? s_mod->syncSnapshot(buffer) : std::wstring(); }
+void tokenSyncApply(intptr_t buffer, const std::wstring& blob) { if (s_mod) s_mod->syncApply(buffer, blob); }
 void tokenImportCopy(const std::wstring& dir)
 {
     FILE* f = _wfopen((dir + L"\\kex-styles.txt").c_str(), L"rb");

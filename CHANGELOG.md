@@ -6,6 +6,7 @@ Each KEX build is the official Notepad++ of the same version with these features
 
 ### New
 
+- **One file, one text**: a file open in Notepad++ windows on several desktops is the same in all of them. What you type in one window shows in the others within moments. Saving in one window saves it in all of them, with no "reload?" question. A window that was asleep or busy merges its edits with the others' when it catches up; where two windows changed the same words at once, both versions are kept, so no edit is ever lost. Token colours, bold and italic go along too (*KEX Settings* > *Windows* to turn it off).
 - **Tabs in Other Windows** (*KEX* menu): the unsaved tabs of every other Notepad++ window, open or closed, grouped by the virtual desktop it was last on, with the first words of each untitled tab. Pick one, or *Bring All Here*, to open them in this window as unsaved tabs. From a closed window they move here; from an open one they are copied.
 - **Tabs follow their window**: a window moved to another virtual desktop reopens on that desktop next time, with its tabs. Starting Notepad++ on a desktop opens the window last closed there.
 - **Word counts** in the status bar, for the document and for the selection. Big files are counted in the background.

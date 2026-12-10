@@ -86,6 +86,16 @@ jobs:
           path: out/test
           if-no-files-found: ignore
 
+      # a build that isn't released (staging, a dry run): its portable zip, to try it on a PC before it goes out
+      - name: Keep the portable build
+        if: steps.pick.outputs.skip != '1' && github.ref != 'refs/heads/main'
+        uses: actions/upload-artifact@v4
+        with:
+          name: portable
+          path: out/*.zip
+          retention-days: 7
+          if-no-files-found: ignore
+
       - name: Publish the release
         if: steps.pick.outputs.skip != '1' && github.ref == 'refs/heads/main'
         env:
