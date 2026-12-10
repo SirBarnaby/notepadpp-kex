@@ -3237,6 +3237,19 @@ void buildSteps()
         if (!views.patched()) return 0;
         TabsStats t = tabsStats();
         RECT r; ::GetWindowRect(views.sci(2), &r);
+        if (!g_untilOk)
+        {
+            POINT pt; ::GetCursorPos(&pt);
+            HWND under = kexsuite::windowFromPoint(pt);
+            HWND root = under ? ::GetAncestor(under, GA_ROOT) : nullptr;
+            wchar_t uc[64] = {}, rc[64] = {}, rt[128] = {};
+            if (under) ::GetClassNameW(under, uc, 63);
+            if (root) { ::GetClassNameW(root, rc, 63); ::GetWindowTextW(root, rt, 127); }
+            RECT rr{}; if (root) ::GetWindowRect(root, &rr);
+            tlog(L"INFO K5 mouse (%ld,%ld) over %ls, top window %p %ls \"%ls\" %ls (main %p), F12 %d, visible %d",
+                 pt.x, pt.y, uc, static_cast<void*>(root), rc, rt, rectStr(rr).c_str(), static_cast<void*>(npp._nppHandle),
+                 isPostItMode() ? 1 : 0, ::IsWindowVisible(npp._nppHandle) ? 1 : 0);
+        }
         check(g_untilOk && t.view == 2 && t.strip.top >= r.top - 2 && t.strip.top <= r.top + 4 && t.strip.left >= r.left - 2 && t.strip.right <= r.right + 2, L"K5",
             L"F12: hovering the top of view 3 shows view 3's tabs over view 3 (strip %ls, view 3 %ls, view %d)", rectStr(t.strip).c_str(), rectStr(r).c_str(), t.view + 1);
         return 100;
