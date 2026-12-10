@@ -320,6 +320,7 @@ void setInfo(HINSTANCE inst, const NppData& d)
         modules[M_MOTION] = createEditMotion();
         modules[M_WORDS] = createWordCount();
         modules[M_FOLDER] = createStatusFolder();
+        modules[M_DOCSYNC] = createDocSync();
     }
     catch (...) { for (Module*& m : modules) m = nullptr; }
 }

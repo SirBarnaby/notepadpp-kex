@@ -127,9 +127,9 @@ const ComboField kCombos[] = {
     { IDC_G_EDGES, M_GLASS, L"Edges", 0, L"Smooth|Sharp" },
 };
 const int kEnable[M_COUNT] = { IDC_L_EN, IDC_C_EN, IDC_H_EN, IDC_T_EN, IDC_D_EN, IDC_S_EN, IDC_J_EN, IDC_G_EN, IDC_K_EN, IDC_E_EN, IDC_W_EN, IDC_P_EN, IDC_SW_EN,
-                              IDC_F_EN, IDC_GL_EN, IDC_M_EN, IDC_WC_EN, IDC_SF_EN };
+                              IDC_F_EN, IDC_GL_EN, IDC_M_EN, IDC_WC_EN, IDC_SF_EN, IDC_DS_EN };
 const int kStatus[M_COUNT] = { IDC_L_STATUS, IDC_C_STATUS, IDC_H_STATUS, IDC_T_STATUS, IDC_D_STATUS, IDC_S_STATUS, IDC_J_STATUS, IDC_G_STATUS, IDC_K_STATUS,
-                               IDC_E_STATUS, IDC_W_STATUS, IDC_P_STATUS, IDC_SW_STATUS, IDC_F_STATUS, IDC_GL_STATUS, IDC_M_STATUS, IDC_WC_STATUS, IDC_SF_STATUS };
+                               IDC_E_STATUS, IDC_W_STATUS, IDC_P_STATUS, IDC_SW_STATUS, IDC_F_STATUS, IDC_GL_STATUS, IDC_M_STATUS, IDC_WC_STATUS, IDC_SF_STATUS, IDC_DS_STATUS };
 
 bool has(HWND d, int id) { return ::GetDlgItem(d, id) != nullptr; }
 

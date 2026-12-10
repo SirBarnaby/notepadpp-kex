@@ -44,6 +44,7 @@ Notepad++ KEX is Notepad++ with extra features compiled in: four editor views, t
 - **Folder button**: a small folder at the right end of the status bar opens the document's folder in File Explorer.
 - **Quick note**: <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>M</kbd> opens a note over any app, on whichever virtual desktop you are on. Pin it to keep it where you put it; the gear beside the pin opens its settings. It can keep its text in a file you choose.
 - **Per-desktop windows**: each virtual desktop gets its own Notepad++ with the same tabs and token styles, its own session and crash backup. Tabs follow their window: a window moved to another desktop reopens there, and *KEX* > *Tabs in Other Windows* lists the unsaved tabs of every other window by desktop and brings them over.
+- **One file, one text**: a file open in several windows (on different desktops) is the same in all of them. What you type in one shows in the others, a save in one is a save in all, edits made in two windows at once are merged so nothing is lost, and token colours, bold and italic go along.
 - **F12 hover tabs**: in F12 mode, the tab bar appears when you touch the top of a view.
 - **Glass**: Windows' live blur behind the text, with clean letter edges. Off by default.
 - **Animation speeds**: one speed in percent for all animations, and one for each.

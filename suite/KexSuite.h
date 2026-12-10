@@ -184,9 +184,10 @@ Module* createSaveGlint();
 Module* createEditMotion();
 Module* createWordCount();
 Module* createStatusFolder();
+Module* createDocSync();
 
 enum ModuleId { M_LETTERS = 0, M_CARET, M_HOTKEY, M_TABS, M_DESKTOP, M_SNAP, M_KEYS, M_GLASS, M_TOKENS, M_FLASH, M_SLIDE, M_SPLASH, M_SWIPE,
-                M_TABFOLD, M_GLINT, M_MOTION, M_WORDS, M_FOLDER, M_COUNT };
+                M_TABFOLD, M_GLINT, M_MOTION, M_WORDS, M_FOLDER, M_DOCSYNC, M_COUNT };
 extern Module* modules[M_COUNT];
 
 // Core services used across modules.
@@ -387,6 +388,16 @@ void addTokenCommands(HMENU parent, int position);       // Settings > KEX Highl
 int tokenMenuCommandId();
 int tokenOneOffAt(HWND view);      // bold/italic of the single range at the selection or caret (Style One Token)
 void tokenExportCopy(const std::wstring& dir);   // the first window: the styles of its tabs, for a new window's copy
+// The same file in several windows (DocSync.cpp): its styles go along with its text
+bool tokenSyncOn();                                         // live token styles are running
+std::wstring tokenSyncSnapshot(intptr_t buffer);            // what is styled in it ("" for nothing)
+void tokenSyncApply(intptr_t buffer, const std::wstring& blob);   // that, from another window, in place of what it has
+void docSyncStylesChanged(sptr_t doc);                      // live token styles changed in a document
+// The same file in several windows (DocSync.cpp)
+struct DocSyncStats { int files = 0, conflicts = 0, reloadsSaved = 0; };
+DocSyncStats docSyncStats();
+void docSyncTestPause(bool on);   // self-test: this window stops syncing for a while (as if it were asleep or hung)
+void docSyncNow();                // self-test: sync every file now
 void tokenImportCopy(const std::wstring& dir);   // the new window: read them before the copy's folder goes
 std::wstring desktopSessionKey();  // this window's desktop session ("" for the first window's own)
 

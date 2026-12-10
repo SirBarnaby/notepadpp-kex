@@ -61,6 +61,8 @@
 #define IDC_D_EN           1500
 #define IDC_D_STATUS       1501
 #define IDC_D_INFO         1504
+#define IDC_DS_EN          1505
+#define IDC_DS_STATUS      1506
 #define IDC_S_EN           1600
 #define IDC_S_STATUS       1601
 #define IDC_S_ANIM         1602

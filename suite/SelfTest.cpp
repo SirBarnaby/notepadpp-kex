@@ -677,7 +677,7 @@ int pressHotkey()
 
 // The on/off tick of a feature on its KEX Settings page, clicked the way the user does it.
 const int kEnableBox[M_COUNT] = { IDC_L_EN, IDC_C_EN, IDC_H_EN, IDC_T_EN, IDC_D_EN, IDC_S_EN, IDC_J_EN, IDC_G_EN, IDC_K_EN, IDC_E_EN, IDC_W_EN, IDC_P_EN, IDC_SW_EN,
-                                  IDC_F_EN, IDC_GL_EN, IDC_M_EN, IDC_WC_EN, IDC_SF_EN };
+                                  IDC_F_EN, IDC_GL_EN, IDC_M_EN, IDC_WC_EN, IDC_SF_EN, IDC_DS_EN };
 HWND enableBox(int module)
 {
     if (!prefPage(pageOfModule(module))) { openSettings(); pump(300); }
@@ -984,6 +984,7 @@ std::vector<int> stylesOf(HWND s)
 using StepAdder = std::function<void(std::function<int()>)>;   // adds one step
 void addRegressionSteps(const StepAdder& add);
 void addSwipeSteps(const StepAdder& add);
+void addDocSyncSteps(const StepAdder& add);
 void addMotionCostSteps(const StepAdder& add);
 
 // More tabs than the tab bar has room for: it shows its scroll arrows.
@@ -1892,6 +1893,7 @@ void buildSteps()
         focusEditor();
         return 100;
     });
+    addDocSyncSteps(add);
 
     // ---- global hotkey ---------------------------------------------------------------------------
     add([] {
@@ -5270,6 +5272,261 @@ const char* demoText(const wchar_t* name)
     return n == L"main.c" ? kDemoMain : n == L"gpio.h" ? kDemoGpio : n == L"notes.txt" ? kDemoNotes : kDemoTodo;
 }
 
+// ---- the same file in several windows (DocSync.cpp). Run alone with KexSuite_only=docsync. ----------------
+// A second notepad++.exe on another (fake) desktop opens the same file; what one window does, the other must have.
+const wchar_t kDeskC[] = L"00000000-0000-0000-0000-0000000000c3";
+const UINT kCheckDocStatus = WM_USER + 106;   // NPPM_INTERNAL_CHECKDOCSTATUS: Notepad++ looks for files changed on disk
+intptr_t g_syncBuf = 0;
+DocSyncStats g_syncBefore;
+std::string g_syncWant;
+
+// the text of one of this window's buffers, shown or not
+std::string bufferText(intptr_t buf)
+{
+    static HWND h = ::CreateWindowExW(0, L"Scintilla", L"", WS_POPUP, 0, 0, 1, 1, nullptr, nullptr, hInst, nullptr);
+    const sptr_t doc = static_cast<sptr_t>(nppMsg(NPPM_KEX_GETBUFFERDOC, static_cast<WPARAM>(buf), 0));
+    std::string t;
+    if (!h || !doc) return t;
+    ::SendMessageW(h, SCI_SETDOCPOINTER, 0, doc);
+    const size_t n = static_cast<size_t>(::SendMessageW(h, SCI_GETLENGTH, 0, 0));
+    const char* p = reinterpret_cast<const char*>(::SendMessageW(h, SCI_GETCHARACTERPOINTER, 0, 0));
+    if (p) t.assign(p, n);
+    ::SendMessageW(h, SCI_SETDOCPOINTER, 0, 0);
+    return t;
+}
+// Notepad++'s own unsaved flag of a buffer (its tab, its backup), in this or another window
+bool bufferDirty(HWND nppWnd, intptr_t buf) { return (::SendMessageW(nppWnd, NPPM_KEX_SYNCEDBUFFER, static_cast<WPARAM>(buf), 0) & 2) != 0; }
+
+// the second window's view with `name` active in it (nullptr when it has no such tab)
+HWND secondShow(const wchar_t* name)
+{
+    HWND w = g_secondWnd;
+    for (int v = 0; w && v < 4; ++v)
+        for (int i = 0, n = static_cast<int>(::SendMessageW(w, NPPM_KEX_GETNBVIEWFILES, v, 0)); i < n; ++i)
+            if (::SendMessageW(w, NPPM_KEX_ACTIVATEDOC, v, i) && windowTitle(w).find(name) != std::wstring::npos)
+                return reinterpret_cast<HWND>(::SendMessageW(w, NPPM_KEX_GETVIEWSCINTILLA, v, 0));
+    return nullptr;
+}
+std::string secondText(HWND s)
+{
+    if (!s) return "<none>";
+    const int n = static_cast<int>(::SendMessageW(s, WM_GETTEXTLENGTH, 0, 0));
+    std::wstring w(static_cast<size_t>(n) + 1, L'\0');
+    ::SendMessageW(s, WM_GETTEXT, static_cast<WPARAM>(n + 1), reinterpret_cast<LPARAM>(&w[0]));
+    w.resize(wcslen(w.c_str()));
+    std::string a;
+    for (wchar_t c : w) a += static_cast<char>(c);
+    return a;
+}
+void typeChars(HWND s, const char* text) { for (const char* c = text; *c; ++c) ::SendMessageW(s, WM_CHAR, static_cast<WPARAM>(*c), 1); }
+// the first occurrence of `part` in `text` as a Scintilla position
+intptr_t posIn(const std::string& text, const char* part) { const size_t p = text.find(part); return p == std::string::npos ? -1 : static_cast<intptr_t>(p); }
+std::wstring wideOf(const std::string& a) { std::wstring w; for (char c : a) w += c == '\r' ? L'|' : c == '\n' ? L' ' : static_cast<wchar_t>(static_cast<unsigned char>(c)); return w; }
+HWND mainSyncView() { switchTo(L"s1.txt"); return curSci(); }
+// a dialog of this process showing (Notepad++'s "reload?" question); closed with No when there is one
+bool closeStrayDialog()
+{
+    struct Ctx { HWND found = nullptr; } c;
+    ::EnumThreadWindows(::GetCurrentThreadId(), [](HWND h, LPARAM l) -> BOOL {
+        wchar_t cls[16] = {};
+        if (::IsWindowVisible(h) && ::GetClassNameW(h, cls, 15) && !wcscmp(cls, L"#32770") && h != settingsDialog())
+            reinterpret_cast<Ctx*>(l)->found = h;
+        return TRUE;
+    }, reinterpret_cast<LPARAM>(&c));
+    if (c.found) ::PostMessageW(c.found, WM_COMMAND, IDNO, 0);
+    return c.found != nullptr;
+}
+
+void addDocSyncSteps(const StepAdder& add)
+{
+    add([] {
+        writeFile(path(L"s1.txt"), "line one\r\nline two\r\nline three\r\nline four\r\n");
+        open(L"s1.txt");
+        g_syncBuf = static_cast<intptr_t>(nppMsg(NPPM_GETCURRENTBUFFERID));
+        check(modules[M_DOCSYNC]->isEnabled() && docSyncStats().files >= 1, L"Y1",
+              L"\"A file open in several windows is the same everywhere\" is on and keeps %d open file(s) in step", docSyncStats().files);
+        removeDeskSession(kDeskC);
+        launchSecond(L"1", path(L"s1.txt"), kDeskC);
+        return until([] { return deskCopyReady(L"s1.txt", 1); }, 30000);
+    });
+    add([] {
+        // typed in the other window: here at once, and unsaved here too
+        HWND s = secondShow(L"s1.txt");
+        if (s) { ::SendMessageW(s, SCI_GOTOPOS, static_cast<WPARAM>(posIn(secondText(s), "line four") + 9), 0); typeChars(s, " from B"); }
+        g_syncWant = "line one\r\nline two\r\nline three\r\nline four from B\r\n";
+        return until([] { return bufferText(g_syncBuf) == g_syncWant; }, 6000);
+    });
+    add([] {
+        const bool got = g_untilOk;
+        check(got && bufferDirty(npp._nppHandle, g_syncBuf), L"Y2",
+              L"typed in the window on another desktop: the same file here has it within moments, and is unsaved here too (\"%ls\")",
+              wideOf(bufferText(g_syncBuf)).c_str());
+        // typed here: there at once
+        HWND v = mainSyncView();
+        sci(v, SCI_GOTOPOS, 0);
+        typeChars(v, "A: ");
+        g_syncWant = "A: line one\r\nline two\r\nline three\r\nline four from B\r\n";
+        return until([] { return secondText(secondShow(L"s1.txt")) == g_syncWant; }, 6000);
+    });
+    add([] {
+        check(g_untilOk, L"Y3", L"typed here: the other window has it too (\"%ls\")", wideOf(secondText(secondShow(L"s1.txt"))).c_str());
+        // saved there: saved here, without a question, and the file has the text
+        g_syncBefore = docSyncStats();
+        ::SendMessageW(g_secondWnd, NPPM_SAVECURRENTFILE, 0, 0);
+        return until([] { return !bufferDirty(npp._nppHandle, g_syncBuf) && !sci(mainSyncView(), SCI_GETMODIFY); }, 6000);
+    });
+    add([] {
+        const bool clean = g_untilOk;
+        ::PostMessageW(npp._nppHandle, kCheckDocStatus, 0, 0);   // as when the window is activated
+        pump(800);
+        const bool asked = closeStrayDialog();
+        pump(200);
+        check(clean && !asked && readAll(path(L"s1.txt")) == g_syncWant && bufferText(g_syncBuf) == g_syncWant, L"Y4",
+              L"saved in the other window: saved here too (%d), no \"reload?\" question (%d), the file and both windows have the same text",
+              clean ? 1 : 0, asked ? 1 : 0);
+        // the same while this window was too busy to hear of it: Notepad++ finds the file changed, and the core asks first
+        docSyncTestPause(true);
+        HWND s = secondShow(L"s1.txt");
+        ::SendMessageW(s, SCI_GOTOPOS, static_cast<WPARAM>(posIn(secondText(s), "line three") + 10), 0);
+        typeChars(s, " again");
+        ::SendMessageW(g_secondWnd, NPPM_SAVECURRENTFILE, 0, 0);
+        g_syncWant = "A: line one\r\nline two\r\nline three again\r\nline four from B\r\n";
+        return until([] { return readAll(path(L"s1.txt")) == g_syncWant; }, 6000);
+    });
+    add([] {
+        const bool saved = g_untilOk;
+        g_syncBefore = docSyncStats();
+        docSyncTestPause(false);
+        ::PostMessageW(npp._nppHandle, kCheckDocStatus, 0, 0);   // before the sync's timer: Notepad++ checks the file first
+        pump(800);
+        const bool asked = closeStrayDialog();
+        pump(300);
+        const DocSyncStats st = docSyncStats();
+        check(saved && !asked && bufferText(g_syncBuf) == g_syncWant && !bufferDirty(npp._nppHandle, g_syncBuf), L"Y5",
+              L"saved by the other window while this one wasn't syncing: no \"reload?\" question (%d), the new text is here and saved (core hook used %d time(s))",
+              asked ? 1 : 0, st.reloadsSaved - g_syncBefore.reloadsSaved);
+        // this window asleep (hung, or the PC slept) while both edit different lines: both edits stay
+        docSyncTestPause(true);
+        HWND v = mainSyncView();
+        sci(v, SCI_GOTOPOS, static_cast<WPARAM>(posIn(bufferText(g_syncBuf), "line two")));
+        typeChars(v, "M: ");
+        HWND s = secondShow(L"s1.txt");
+        ::SendMessageW(s, SCI_GOTOPOS, static_cast<WPARAM>(posIn(secondText(s), "line four from B") + 16), 0);
+        typeChars(s, " and more");
+        return 700;
+    });
+    add([] {
+        docSyncTestPause(false);
+        g_syncWant = "A: line one\r\nM: line two\r\nline three again\r\nline four from B and more\r\n";
+        return until([] { return bufferText(g_syncBuf) == g_syncWant && secondText(secondShow(L"s1.txt")) == g_syncWant; }, 8000);
+    });
+    add([] {
+        check(g_untilOk, L"Y6", L"edits made in both windows while one was asleep: merged, both kept, in both windows (\"%ls\" / \"%ls\")",
+              wideOf(bufferText(g_syncBuf)).c_str(), wideOf(secondText(secondShow(L"s1.txt"))).c_str());
+        // the same word changed differently in both: neither is lost
+        g_syncBefore = docSyncStats();
+        docSyncTestPause(true);
+        HWND v = mainSyncView();
+        const intptr_t a = posIn(bufferText(g_syncBuf), "one");
+        sci(v, SCI_SETSEL, static_cast<WPARAM>(a), a + 3);
+        typeChars(v, "MAIN");
+        HWND s = secondShow(L"s1.txt");
+        const intptr_t b = posIn(secondText(s), "one");
+        ::SendMessageW(s, SCI_SETSEL, static_cast<WPARAM>(b), b + 3);
+        typeChars(s, "SECOND");
+        return 700;
+    });
+    add([] {
+        docSyncTestPause(false);
+        g_syncWant = "A: line SECOND\r\nA: line MAIN\r\nM: line two\r\nline three again\r\nline four from B and more\r\n";
+        return until([] { return bufferText(g_syncBuf) == g_syncWant && secondText(secondShow(L"s1.txt")) == g_syncWant; }, 8000);
+    });
+    add([] {
+        const DocSyncStats st = docSyncStats();
+        check(g_untilOk && st.conflicts > g_syncBefore.conflicts, L"Y7",
+              L"the same word changed in both windows at once: both lines kept (the other window's first), the same in both (\"%ls\"), told so (%d)",
+              wideOf(bufferText(g_syncBuf)).c_str(), st.conflicts - g_syncBefore.conflicts);
+        // token styles: coloured and bold here, there too
+        HWND v = mainSyncView();
+        const intptr_t a = posIn(bufferText(g_syncBuf), "three");
+        sci(v, SCI_SETSEL, static_cast<WPARAM>(a), a + 5);
+        tokCommand(IDM_SEARCH_MARKALLEXT1);
+        tokCommand(static_cast<UINT>(tokenCommandId(0)));   // Bold
+        sci(v, SCI_GOTOPOS, 0);
+        return until([] {
+            HWND s = secondShow(L"s1.txt");
+            return s && ::SendMessageW(s, SCI_INDICATORVALUEAT, 25, posIn(secondText(s), "three")) == kTokValue;
+        }, 6000);
+    });
+    add([] {
+        HWND s = secondShow(L"s1.txt");
+        const intptr_t a = posIn(secondText(s), "three");
+        if (s) ::SendMessageW(s, SCI_COLOURISE, 0, -1);
+        pump(300);
+        const LRESULT weight = s ? ::SendMessageW(s, SCI_STYLEGETWEIGHT, ::SendMessageW(s, SCI_GETSTYLEAT, a + 1, 0) & 0xFF, 0) : 0;
+        check(g_untilOk && weight >= SC_WEIGHT_BOLD, L"Y8", L"\"three\" coloured and bold here: coloured (%d) and bold (weight %d) in the other window too",
+              g_untilOk ? 1 : 0, static_cast<int>(weight));
+        // and the other way: italic and the 2nd colour there, here too
+        const intptr_t b = posIn(secondText(s), "two");
+        ::SendMessageW(s, SCI_SETSEL, static_cast<WPARAM>(b), b + 3);
+        ::SendMessageW(g_secondWnd, WM_COMMAND, IDM_SEARCH_MARKALLEXT2, 0);
+        ::SendMessageW(g_secondWnd, WM_COMMAND, static_cast<WPARAM>(tokenCommandId(1)), 0);   // Italic (the same command id there)
+        return until([] { return sci(mainSyncView(), SCI_INDICATORVALUEAT, 24, posIn(bufferText(g_syncBuf), "two")) == kTokValue; }, 6000);
+    });
+    add([] {
+        HWND v = mainSyncView();
+        const intptr_t b = posIn(bufferText(g_syncBuf), "two");
+        sci(v, SCI_COLOURISE, 0, -1);
+        pump(300);
+        const LRESULT italic = sci(v, SCI_STYLEGETITALIC, sci(v, SCI_GETSTYLEAT, b + 1) & 0xFF);
+        check(g_untilOk && italic, L"Y9", L"\"two\" given the 2nd colour and italic there: here too (colour %d, italic %d)", g_untilOk ? 1 : 0, static_cast<int>(italic));
+        // the other window ends (crashes); this one has unsaved edits; a new window with the file gets them, not the file's older text
+        closeSecond(true);
+        sci(v, SCI_DOCUMENTEND);
+        typeChars(v, "unsaved here");
+        pump(400);
+        g_syncWant = bufferText(g_syncBuf);
+        removeDeskSession(kDeskC);
+        launchSecond(L"1", path(L"s1.txt"), kDeskC);
+        return until([] { return deskCopyReady(L"s1.txt", 1) && secondText(secondShow(L"s1.txt")) == g_syncWant; }, 30000);
+    });
+    add([] {
+        HWND s = secondShow(L"s1.txt");
+        const intptr_t a = posIn(secondText(s), "three");
+        const bool coloured = s && ::SendMessageW(s, SCI_INDICATORVALUEAT, 25, a) == kTokValue;
+        check(g_untilOk && coloured, L"Y10", L"a window opened later takes this window's unsaved text (not the older file) and its token styles (\"%ls\")",
+              wideOf(secondText(s)).c_str());
+        // closed there without saving (its "Save?" answered No): the text stays here, still unsaved
+        ::PostMessageW(g_secondWnd, NPPM_MENUCOMMAND, 0, IDM_FILE_CLOSE);
+        HWND ask = nullptr;
+        waitFor([&ask] {
+            ask = nullptr;
+            HWND h = nullptr;
+            while ((h = ::FindWindowExW(nullptr, h, L"#32770", nullptr)) != nullptr)
+            {
+                DWORD pid = 0;
+                ::GetWindowThreadProcessId(h, &pid);
+                if (pid == g_second.dwProcessId && ::IsWindowVisible(h)) ask = h;
+            }
+            return ask != nullptr;
+        }, 5000);
+        if (ask) ::PostMessageW(ask, WM_COMMAND, IDNO, 0);
+        pump(800);
+        check(ask && bufferText(g_syncBuf) == g_syncWant && bufferDirty(npp._nppHandle, g_syncBuf), L"Y11",
+              L"the file closed unsaved in the other window (asked: %d): this window keeps its text, unsaved", ask ? 1 : 0);
+        closeSecond(true);
+        pump(300);
+        removeDeskSession(kDeskC);
+        ::DeleteFileW((settings.dir() + L"\\kex-desktop-" + kDeskC + L".log").c_str());
+        // tidy up: the file goes without a question
+        HWND v = mainSyncView();
+        sci(v, SCI_SETSAVEPOINT);
+        nppMsg(NPPM_MENUCOMMAND, 0, IDM_FILE_CLOSE);
+        pump(200);
+        return 100;
+    });
+}
+
 void addDemoSteps(const StepAdder& add)
 {
     // ---- setup: a window the size of the old GIFs, the scenes' documents ---------------------------------
@@ -5576,6 +5833,14 @@ void selfTestStart(const std::wstring& args)
         });
         addSwipeSteps(add);
         add([] { swipeTestFingers(-1); tlog(L"RESULT %d passed, %d failed", g_pass, g_fail); tlog(L"DONE"); g_done = true; return 0; });
+    }
+    else if (args.find(L"KexSuite_only=docsync") != std::wstring::npos)
+    {
+        // just the same file in two windows
+        auto add = [](std::function<int()> f) { g_steps.push_back(std::move(f)); };
+        add([] { ::MoveWindow(npp._nppHandle, 20, 16, 960, 660, TRUE); return 300; });
+        addDocSyncSteps(add);
+        add([] { tlog(L"RESULT %d passed, %d failed", g_pass, g_fail); tlog(L"DONE"); g_done = true; return 0; });
     }
     else if (args.find(L"KexSuite_only=") != std::wstring::npos)
     {

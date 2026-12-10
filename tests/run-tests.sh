@@ -1,6 +1,6 @@
 #!/bin/bash
 # tests/run-tests.sh NPP_DIR SRC_DIR OUT_DIR
-# Runs both test suites under Wine + Xvfb on a copy of a packaged KEX Notepad++:
+# Runs the text merge test natively, then both test suites under Wine + Xvfb on a copy of a packaged KEX Notepad++:
 #   1. KexTest (tests/KexTest.cpp): the four-view core patch, 30 checks incl. mouse drags
 #   2. the built-in KEX suite's self-test (suite/test/run-selftest.sh)
 # SRC_DIR is the patched Notepad++ source tree (for headers). Exits non-zero if any check fails.
@@ -10,6 +10,13 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 PKG=$1; SRC=$2; OUT=$(mkdir -p "$3" && cd "$3" && pwd)
 export WINEDEBUG=-all WINEDLLOVERRIDES="mscoree=;mshtml="   # no Mono/Gecko install prompts
 NPP=$OUT/npp; rm -rf "$NPP"; cp -r "$PKG" "$NPP"; rm -rf "$NPP/plugins/KexSuite"
+
+# --- 0. the text merging of a file open in several windows (suite/TextMerge.cpp), natively ---
+mkdir -p "$OUT/merge"
+g++ -std=c++17 -O2 -I"$ROOT/suite" "$ROOT/suite/TextMerge.cpp" "$ROOT/suite/test/textmerge-test.cpp" -o "$OUT/merge/textmerge-test" &&
+  "$OUT/merge/textmerge-test" > "$OUT/merge/result.txt" 2>&1
+MERGE=$?
+grep -E '^(FAIL|RESULT)' "$OUT/merge/result.txt"
 
 S=$SRC/PowerEditor/src
 mkdir -p "$NPP/plugins/KexTest"
@@ -60,5 +67,5 @@ cp "$HOME/.wine-kexsuite/drive_c/kexsuite-test/selftest-log.txt" "$OUT/suite/log
 grep -a -E '^(FAIL-ALL|RESULT)' "$OUT/suite/result.txt"
 grep -aq '^RESULT [0-9]* passed, 0 failed' "$OUT/suite/result.txt"; PLUG=$?
 
-echo "core test: $([ $CORE = 0 ] && echo pass || echo FAIL)   suite self-test: $([ $PLUG = 0 ] && echo pass || echo FAIL)"
-[ $CORE = 0 ] && [ $PLUG = 0 ]
+echo "text merge: $([ $MERGE = 0 ] && echo pass || echo FAIL)   core test: $([ $CORE = 0 ] && echo pass || echo FAIL)   suite self-test: $([ $PLUG = 0 ] && echo pass || echo FAIL)"
+[ $MERGE = 0 ] && [ $CORE = 0 ] && [ $PLUG = 0 ]
