@@ -3226,9 +3226,12 @@ void buildSteps()
         lettersFreezeAfter(-1);
         if (!isPostItMode()) nppMsg(NPPM_MENUCOMMAND, 0, IDM_VIEW_POSTIT);
         pump(300);
-        RECT r; ::GetWindowRect(views.sci(2), &r);
-        ::SetCursorPos((r.left + r.right) / 2, r.top + 2);
-        return until([] { return tabsStats().stripVisible; }, 2000);
+        // F12 can still be laying the window out on a slow machine: the mouse follows view 3's top edge until the strip shows
+        return until([] {
+            RECT r; ::GetWindowRect(views.sci(2), &r);
+            ::SetCursorPos((r.left + r.right) / 2, r.top + 2);
+            return tabsStats().stripVisible;
+        }, 4000);
     });
     add([] {
         if (!views.patched()) return 0;
