@@ -68,9 +68,9 @@ grep -a -E '^(FAIL-ALL|RESULT)' "$OUT/suite/result.txt"
 grep -aq '^RESULT [0-9]* passed, 0 failed' "$OUT/suite/result.txt"; PLUG=$?
 if [ $PLUG != 0 ]; then
   # what the failed steps logged, and the suite's own log lines about windows, desktops and shared files
-  grep -a -E '^INFO   view|^INFO .*(desktop|same file)' "$OUT/suite/result.txt" | head -60
+  grep -a -E '^INFO' "$OUT/suite/log.txt" | grep -a -i -E 'view [0-9]|desktop|same file|D9' | head -60
   for f in $(find "$NPP" "$HOME/.wine-kexsuite/drive_c" -name 'kex*.log' 2>/dev/null); do
-    echo "--- $(basename "$f")"; grep -a -E 'same file|session|backup' "$f" | tail -40
+    echo "--- $(basename "$f")"; grep -a -i -E 'same file|session|backup|desktop|exception' "$f" | tail -40
   done
 fi
 

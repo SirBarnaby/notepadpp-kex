@@ -1865,6 +1865,13 @@ void buildSteps()
     });
     add([] {
         HWND w = g_secondWnd;
+        if (!g_untilOk || !w)
+        {
+            DWORD code = 0;
+            if (g_second.hProcess) ::GetExitCodeProcess(g_second.hProcess, &code);
+            tlog(L"INFO D9 the window on that desktop: ready %d, window %p, process %ls (exit code %lu), %d Notepad++ window(s)",
+                 g_untilOk ? 1 : 0, static_cast<void*>(w), code == STILL_ACTIVE ? L"running" : L"ended", code, countNppWindows());
+        }
         pump(500);
         const std::wstring typed(kDeskTyped, kDeskTyped + sizeof(kDeskTyped) - 1);
         const std::wstring found = (g_untilOk && w) ? findTextInSecond(w, typed) : L"";
